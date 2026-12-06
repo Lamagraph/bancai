@@ -17,6 +17,7 @@ const Debug = @import("debug");
 pub const Config = @import("config");
 
 const Agent = Types.Agent;
+const PtrOrNum = Types.PtrOrNum;
 const Value = Types.Value;
 const Name = Types.Name;
 const Equation = Types.Equation;
@@ -33,26 +34,37 @@ const EvaluationError = error{
     WrongType,
 };
 
-fn evalCondition(c: *Core, lagent: *Agent, ragent: *Agent, instructions: []Condition.Instruction) !bool {
+fn evalCondition(c: *Core, lagent: PtrOrNum, ragent: PtrOrNum, instructions: []Condition.Instruction) !bool {
     const registers = &c.condition_registers;
     for (instructions) |instr| {
         switch (instr.tag) {
             .put_port => |port| {
-                const owner = if (port.owner == .lhs) lagent else ragent;
-                const agent = agent: {
-                    const idx = port.idx orelse break :agent owner;
-                    owner.ports[idx] = owner.ports[idx].resolve(c.local_ctx.name_heap);
-                    switch (owner.ports[idx]) {
-                        .agent => |agent| break :agent agent,
-                        .name => {
-                            std.debug.print("No value on name\n", .{});
-                            return EvaluationError.EmptyName;
-                        },
-                        else => unreachable,
-                    }
+                const _owner = if (port.owner == .lhs) lagent else ragent;
+                registers[instr.result] = val: switch (_owner.isNum()) {
+                    false => {
+                        const owner = _owner.asPtr();
+                        const idx = port.idx orelse break :val .{ .agent = owner };
+                        owner.ports[idx] = owner.ports[idx].resolve(c.local_ctx.name_heap);
+                        switch (owner.ports[idx]) {
+                            .agent => |ptr_or_num| {
+                                if (ptr_or_num.isNum()) {
+                                    break :val .{ .special = ptr_or_num.asSpec() };
+                                } else {
+                                    break :val .{ .agent = ptr_or_num.asPtr() };
+                                }
+                            },
+                            .name => {
+                                std.debug.print("No value on name\n", .{});
+                                return EvaluationError.EmptyName;
+                            },
+                            else => unreachable,
+                        }
+                    },
+                    true => {
+                        const spec = _owner.asSpec();
+                        break :val .{ .special = spec };
+                    },
                 };
-
-                registers[instr.result] = .{ .agent = agent };
             },
             .assert_id => |asserted_id| {
                 if (registers[instr.lhs] == .agent) {
@@ -63,7 +75,10 @@ fn evalCondition(c: *Core, lagent: *Agent, ragent: *Agent, instructions: []Condi
                 }
             },
             .get_special => {
-                registers[instr.result] = Condition.Register.CondValue{ .special = registers[instr.lhs].agent.ports[0].special };
+                registers[instr.result] = if (registers[instr.lhs] == .agent)
+                    Condition.Register.CondValue{ .special = registers[instr.lhs].agent.ports[0].special }
+                else
+                    Condition.Register.CondValue{ .special = registers[instr.lhs].special };
             },
             .put_constant => |special| {
                 registers[instr.result] = Condition.Register.CondValue{ .special = special };
@@ -108,11 +123,14 @@ pub fn evalEquation(c: *Core, eq: Equation) !void {
     var lagent = eq.lhs;
     var ragent = eq.rhs;
 
+    const l_id = if (lagent.isNum()) 0 else lagent.asPtr().id;
+    const r_id = if (ragent.isNum()) 0 else ragent.asPtr().id;
+
     // TODO (KoGora): perf analysis
     if (Config.debug_printing.print_interactions) {
         std.debug.print("{s} ~ {s}\n", .{
-            c.runtime.agent_id_map.findKey(lagent.id).?,
-            c.runtime.agent_id_map.findKey(ragent.id).?,
+            c.runtime.agent_id_map.findKey(l_id).?,
+            c.runtime.agent_id_map.findKey(r_id).?,
         });
     }
 
@@ -132,8 +150,8 @@ pub fn evalEquation(c: *Core, eq: Equation) !void {
         }
     }
 
-    if (Builtin.isBuiltinAgent(lagent.id)) {
-        const handler = Builtin.BuiltinTable.get(lagent.id).?;
+    if (Builtin.isBuiltinAgent(l_id)) {
+        const handler = Builtin.BuiltinTable.get(l_id).?;
         if (handler(c, lagent, ragent)) {
             return;
         } else |err| {
@@ -143,8 +161,8 @@ pub fn evalEquation(c: *Core, eq: Equation) !void {
         }
     }
 
-    if (Builtin.isBuiltinAgent(ragent.id)) {
-        const handler = Builtin.BuiltinTable.get(ragent.id).?;
+    if (Builtin.isBuiltinAgent(r_id)) {
+        const handler = Builtin.BuiltinTable.get(r_id).?;
         if (handler(c, ragent, lagent)) {
             return;
         } else |err| {
@@ -155,18 +173,18 @@ pub fn evalEquation(c: *Core, eq: Equation) !void {
     }
 
     // Not builtin
-    const search_result = c.runtime.rule_table.get(.{ .lhs = lagent.id, .rhs = ragent.id }) catch |err| rule_blk: {
+    const search_result = c.runtime.rule_table.get(.{ .lhs = l_id, .rhs = r_id }) catch |err| rule_blk: {
         if (err == error.UnknownRule) {
             // The rule may still be defined as wildcard
-            if (c.runtime.wildcard_table.get(lagent.id)) |wildcard_rule| {
+            if (c.runtime.wildcard_table.get(l_id)) |wildcard_rule| {
                 break :rule_blk Runtime.RuleSearchResult{ .rules = wildcard_rule, .tag = .wildcard_lhs };
-            } else if (c.runtime.wildcard_table.get(ragent.id)) |wildcard_rule| {
+            } else if (c.runtime.wildcard_table.get(r_id)) |wildcard_rule| {
                 break :rule_blk Runtime.RuleSearchResult{ .rules = wildcard_rule, .tag = .wildcard_rhs };
             }
 
             std.debug.print("Unknown rule {s} - {s}\n", .{
-                c.runtime.agent_id_map.findKey(lagent.id).?,
-                c.runtime.agent_id_map.findKey(ragent.id).?,
+                c.runtime.agent_id_map.findKey(l_id).?,
+                c.runtime.agent_id_map.findKey(r_id).?,
             });
         }
 
@@ -197,21 +215,27 @@ pub fn evalEquation(c: *Core, eq: Equation) !void {
                     };
                     if (evaluated) {
                         try Core.execInstructions(c, conditioned.instructions, lagent, ragent, wildcarded);
-                        c.local_ctx.agent_heap.freeOne(lagent);
-                        if (!wildcarded) c.local_ctx.agent_heap.freeOne(ragent);
+                        if (l_id != 0) {
+                            c.local_ctx.agent_heap.freeOne(lagent.asPtr());
+                        }
+                        if (r_id == 0) return;
+                        if (!wildcarded) c.local_ctx.agent_heap.freeOne(ragent.asPtr());
                         return;
                     }
                 } else {
                     try Core.execInstructions(c, conditioned.instructions, lagent, ragent, wildcarded);
-                    c.local_ctx.agent_heap.freeOne(lagent);
-                    if (!wildcarded) c.local_ctx.agent_heap.freeOne(ragent);
+                    if (l_id != 0) {
+                        c.local_ctx.agent_heap.freeOne(lagent.asPtr());
+                    }
+                    if (r_id == 0) return;
+                    if (!wildcarded) c.local_ctx.agent_heap.freeOne(ragent.asPtr());
                     return;
                 }
             }
             return error.NoSuchRule;
         },
         .swap => {
-            std.mem.swap(*Agent, &lagent, &ragent);
+            std.mem.swap(PtrOrNum, &lagent, &ragent);
             continue :evaluation .normal;
         },
         .wildcard_lhs => {
@@ -219,7 +243,7 @@ pub fn evalEquation(c: *Core, eq: Equation) !void {
             continue :evaluation .normal;
         },
         .wildcard_rhs => {
-            std.mem.swap(*Agent, &lagent, &ragent);
+            std.mem.swap(PtrOrNum, &lagent, &ragent);
             continue :evaluation .wildcard_lhs;
         },
     }

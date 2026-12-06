@@ -28,6 +28,7 @@ const CoreRc = @import("core_types.zig").CoreRc;
 const CoreRole = @import("core_types.zig").CoreRole;
 
 const Agent = Types.Agent;
+const PtrOrNum = Types.PtrOrNum;
 const Value = Types.Value;
 const Name = Types.Name;
 const Equation = Types.Equation;
@@ -121,10 +122,9 @@ pub fn createAgent(c: *Core, id: Agent.Id) !*Agent {
     return ag;
 }
 
-pub fn createNumberAgent(c: *Core, num: Types.Special) !*Agent {
-    const ag = try createAgent(c, Builtin.BuiltinNameMap.get(Builtin.number_builtin_ident).?);
-    ag.ports[0] = Value{ .special = num };
-    return ag;
+pub fn createNumberAgent(num: Types.Special) !PtrOrNum {
+    const ptr_or_num = PtrOrNum.fromSpec(num);
+    return ptr_or_num;
 }
 
 /// Core owns none of these by allocation - the runtime, the heaps and the
@@ -156,8 +156,8 @@ pub fn init(
 pub fn execInstructions(
     c: *Core,
     instrs: []Instruction,
-    lagent: *Agent,
-    ragent: *Agent,
+    _lagent: PtrOrNum,
+    _ragent: PtrOrNum,
     wildcarded: bool,
 ) !void {
     for (instrs) |instruction| {
@@ -165,13 +165,13 @@ pub fn execInstructions(
             .mk_agent => |id| {
                 const ag = try c.local_ctx.allocOneAgent();
                 ag.* = .{ .id = id };
-                c.registers[instruction.operand1] = .{ .agent = ag };
+                c.registers[instruction.operand1] = .{ .agent = PtrOrNum.fromPtr(ag) };
             },
-            .mk_special => |special| {
-                c.registers[instruction.operand1] = .{ .special = special };
+            .mk_ptr_or_num => |ptr_or_num| {
+                c.registers[instruction.operand1] = .{ .agent = ptr_or_num };
             },
             .put_into_port => |port_idx| {
-                c.registers[instruction.operand2].agent.ports[port_idx] = c.registers[instruction.operand1];
+                c.registers[instruction.operand2].agent.asPtr().ports[port_idx] = c.registers[instruction.operand1];
             },
             .push => {
                 const eq = EquationUnnormalized{
@@ -186,21 +186,33 @@ pub fn execInstructions(
                 c.registers[instruction.operand1] = .{ .name = name };
             },
             .load_arguments => {
-                const larity = c.runtime.agent_arities.arityOf(lagent.id);
                 var idx: u16 = 0;
-                for (0..larity) |port_idx| {
-                    c.registers[idx] = lagent.ports[port_idx];
+                if (_lagent.isNum()) {
+                    c.registers[idx] = .{ .agent = _lagent };
                     idx += 1;
-                }
-                if (!wildcarded) {
-                    const rarity = c.runtime.agent_arities.arityOf(ragent.id);
-                    for (0..rarity) |port_idx| {
-                        c.registers[idx] = ragent.ports[port_idx];
+                } else {
+                    const lagent = _lagent.asPtr();
+                    const larity = c.runtime.agent_arities.arityOf(lagent.id);
+                    for (0..larity) |port_idx| {
+                        c.registers[idx] = lagent.ports[port_idx];
                         idx += 1;
                     }
-                } else {
-                    c.registers[idx] = .{ .agent = ragent };
+                }
+                if (_ragent.isNum()) {
+                    c.registers[idx] = .{ .agent = _ragent };
                     idx += 1;
+                } else {
+                    const ragent = _ragent.asPtr();
+                    if (!wildcarded) {
+                        const rarity = c.runtime.agent_arities.arityOf(ragent.id);
+                        for (0..rarity) |port_idx| {
+                            c.registers[idx] = ragent.ports[port_idx];
+                            idx += 1;
+                        }
+                    } else {
+                        c.registers[idx] = .{ .agent = PtrOrNum.fromPtr(ragent) };
+                        idx += 1;
+                    }
                 }
             },
         }
