@@ -7,6 +7,7 @@ const Debug = @import("debug");
 
 const Agent = Types.Agent;
 const Value = Types.Value;
+const PtrOrNum = Types.PtrOrNum;
 const Name = Types.Name;
 const Equation = Types.Equation;
 
@@ -98,7 +99,20 @@ pub const Lines = struct {
 
 const max_cycle_length = 1000;
 
-fn getAgentSymbolNested(runtime: *const Runtime, ag: *const Agent, stream: *BufferedStringStream) !void {
+fn getAgentSymbolNested(runtime: *const Runtime, ptr_or_num: PtrOrNum, stream: *BufferedStringStream) !void {
+    if (ptr_or_num.isNum()) {
+        const spec = ptr_or_num.asSpec();
+        switch (spec) {
+            .float => |float| {
+                try stream.write("{}", .{float});
+            },
+            .integer => |integer| {
+                try stream.write("{}", .{integer});
+            },
+        }
+        return;
+    }
+    const ag = ptr_or_num.asPtr();
     const name = runtime.agent_id_map.findKey(ag.id);
     if (!runtime.agent_id_map.isNumber(ag.id) or Config.debug_printing.print_interactions)
         try stream.write("{s}(", .{name.?});
@@ -149,10 +163,10 @@ fn getAgentSymbolNested(runtime: *const Runtime, ag: *const Agent, stream: *Buff
         try stream.write(")", .{});
 }
 
-pub fn getAgentSymbol(runtime: *const Runtime, gpa: std.mem.Allocator, ag: *const Agent) ![]const u8 {
+pub fn getAgentSymbol(runtime: *const Runtime, gpa: std.mem.Allocator, ptr_or_num: PtrOrNum) ![]const u8 {
     const max_agent_name_size = 1024 * 1024;
     var stream = try BufferedStringStream.init(gpa, max_agent_name_size);
-    try getAgentSymbolNested(runtime, ag, &stream);
+    try getAgentSymbolNested(runtime, ptr_or_num, &stream);
     return stream.buffer;
 }
 

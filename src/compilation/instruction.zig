@@ -16,6 +16,7 @@ const RegisterId = Scope.RegisterId;
 const NameInfo = Scope.NameInfo;
 
 const Agent = Types.Agent;
+const PtrOrNum = Types.PtrOrNum;
 const Special = Types.Special;
 const Name = Types.Name;
 const Value = Types.Value;
@@ -44,7 +45,7 @@ operand2: RegisterId = undefined,
 const Tag = union(enum) {
     mk_agent: Agent.Id,
     mk_name,
-    mk_special: Special,
+    mk_ptr_or_num: PtrOrNum,
     put_into_port: Port.Idx,
     push,
     load_arguments,
@@ -64,9 +65,9 @@ pub fn mk_name(loc: RegisterId) Instruction {
     };
 }
 
-pub fn mk_special(special: Special, loc: RegisterId) Instruction {
+pub fn mk_ptr_or_num(ptr_or_num: PtrOrNum, loc: RegisterId) Instruction {
     return .{
-        .tag = .{ .mk_special = special },
+        .tag = .{ .mk_ptr_or_num = ptr_or_num },
         .operand1 = loc,
     };
 }
@@ -125,8 +126,8 @@ pub fn debugPrintInstruction(runtime: *const Runtime, conditioned_rules: []Condi
                 .put_into_port => |port| {
                     std.debug.print("PUT INTO {} PORT", .{port});
                 },
-                .mk_special => |special| {
-                    std.debug.print("MKSPECIAL {any}", .{special});
+                .mk_ptr_or_num => |ptr_or_num| {
+                    std.debug.print("MKSPECIAL {any}", .{ptr_or_num});
                 },
             }
         }
@@ -170,15 +171,11 @@ pub fn compileNumber(
     ctx: *const TermContext,
     obj: AST.Object,
 ) !CompiledTerm {
-    const agent_id = ctx.runtime.agent_id_map.map.get(AST.number_special_ident).?;
-    const reg = ctx.scope.getFree();
-    try ctx.appendInstruction(mk_agent(agent_id, reg));
     const special_reg = ctx.scope.getFree();
     const special = try Compilation.getNumberType(obj.portlist.?[0].val.name);
-    try ctx.appendInstruction(mk_special(special, special_reg));
-    try ctx.appendInstruction(put_into_port(0, special_reg, reg));
+    try ctx.appendInstruction(mk_ptr_or_num(PtrOrNum.fromSpec(special), special_reg));
 
-    return .{ .reg = reg };
+    return .{ .reg = special_reg };
 }
 
 pub fn compileName(
