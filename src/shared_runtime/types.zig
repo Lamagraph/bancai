@@ -84,7 +84,6 @@ pub const Name = struct {
     ///   ptr | 0b00  - *Agent
     ///   ptr | 0b01  - *Name
     /// Pointers are aligned, so the lowest bit is free to hold the tag.
-
     /// For numbers
     ///   (payload << 2) | 0b10 - integer
     ///   (payload << 2) | 0b11 - float
@@ -118,7 +117,7 @@ pub const Name = struct {
     fn decode(word: usize) ?Value {
         if (word == empty_box) return null;
         if (word & tag_mask == name_tag_bits) return .{ .name = @ptrFromInt(word & ~name_tag_bits) };
-        return .{ .agent = .{ .raw = word }  };
+        return .{ .agent = .{ .raw = word } };
     }
 
     pub fn assertArrival(name: *Name) void {

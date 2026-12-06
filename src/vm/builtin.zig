@@ -437,7 +437,7 @@ pub fn number(c: *Core, self: PtrOrNum, _other: PtrOrNum) BuiltinAgentError!void
 pub fn make_random_list(c: *Core, _self: PtrOrNum, other: PtrOrNum) BuiltinAgentError!void {
     const self = _self.asPtr();
     // const number_id = BuiltinNameMap.get(number_builtin_ident).?;
-    if ( !(other.isNum()) ) return BuiltinAgentError.NoRuleSpecified;
+    if (!(other.isNum())) return BuiltinAgentError.NoRuleSpecified;
 
     const num_special = other.asSpec();
     const num = switch (num_special) {
@@ -457,7 +457,7 @@ pub fn make_random_list(c: *Core, _self: PtrOrNum, other: PtrOrNum) BuiltinAgent
     const lst = blk: {
         if (num > 0) {
             const ag = try c.createAgent(BuiltinNameMap.get("Cons").?);
-            ag.ports[0] = Value{ .agent = PtrOrNum.fromSpec( Special{ .integer = rand.intRangeAtMost(i32, -10000, 10000) } ) };
+            ag.ports[0] = Value{ .agent = PtrOrNum.fromSpec(Special{ .integer = rand.intRangeAtMost(i32, -10000, 10000) }) };
             break :blk ag;
         } else {
             break :blk try c.createAgent(BuiltinNameMap.get("Nil").?);
@@ -467,7 +467,7 @@ pub fn make_random_list(c: *Core, _self: PtrOrNum, other: PtrOrNum) BuiltinAgent
     var node = lst;
     for (1..@as(usize, @intCast(num))) |_| {
         var new_node = try c.createAgent(BuiltinNameMap.get("Cons").?);
-        new_node.ports[0] = Value{ .agent = PtrOrNum.fromSpec( Special{ .integer = rand.intRangeAtMost(i32, -10000, 10000) } ) };
+        new_node.ports[0] = Value{ .agent = PtrOrNum.fromSpec(Special{ .integer = rand.intRangeAtMost(i32, -10000, 10000) }) };
         node.ports[1] = Value{ .agent = PtrOrNum.fromPtr(new_node) };
         node = new_node;
     }
