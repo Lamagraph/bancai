@@ -1,0 +1,27 @@
+AddOneConditionally(r) >< x
+    | x < 5 => r << Sub(x, 1)
+| otherwise => r << Add(x, 1);
+
+f ~ (w, AddOneConditionally(w));
+
+Dup4(f1, tf1, f2, f3) ~ f;
+tf1 ~ Dup4(f4, f5, f6, f7);
+
+x1 ~ 1;
+x2 ~ 2;
+x3 ~ 3;
+x4 ~ 4;
+x5 ~ 5;
+x6 ~ 6;
+x7 ~ 7;
+x8 ~ 8;
+
+(w1, x1) ~ f1;
+(w2, x2) ~ f2;
+(w3, x3) ~ f3;
+(w4, x4) ~ f4;
+(w5, x5) ~ f5;
+(w6, x6) ~ f6;
+(w7, x7) ~ f7;
+
+w1; w2; w3; w4; w5; w6; w7;
