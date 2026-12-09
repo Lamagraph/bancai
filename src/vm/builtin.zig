@@ -160,8 +160,8 @@ pub const Eraser = struct {
 };
 
 pub fn eraser(c: *Core, self: PtrOrNum, other: PtrOrNum) BuiltinAgentError!void {
-    if (other.isNum()) return;
     defer c.local_ctx.freeOneAgent(self.asPtr());
+    if (other.isNum()) return;
 
     try Eraser.erase(c, other.asPtr());
 }
