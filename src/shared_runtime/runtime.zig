@@ -77,7 +77,10 @@ pub const IdCountingHashMap = struct {
 };
 
 pub fn getAgentName(self: *const Self, agent_id: Agent.Id) ?[]const u8 {
-    return self.agent_id_map.findKey(agent_id);
+    return if (agent_id != 0)
+        self.agent_id_map.findKey(agent_id)
+    else
+        Builtin.number_builtin_ident;
 }
 
 pub const ArityMap = struct {
