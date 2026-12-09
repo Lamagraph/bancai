@@ -16,12 +16,77 @@ pub const Agent = struct {
     pub const Arity = u8;
 };
 
+pub const PtrOrNum = struct {
+    raw: usize,
+
+    comptime {
+        if (@bitSizeOf(usize) != 64) {
+            @compileError("A 64-bit architecture is required.");
+        }
+        if (@alignOf(Agent) < 4) {
+            @compileError("Agent alignment must be at least 4 bytes.");
+        }
+    }
+
+    const int_tag_bits: usize = 0b10;
+    const float_tag_bits: usize = 0b11;
+    const tag_mask: usize = 0b11;
+
+    pub fn isNum(self: PtrOrNum) bool {
+        return (self.raw & 0b10 != 0);
+    }
+
+    pub fn fromPtr(ptr: *Agent) PtrOrNum {
+        return .{
+            .raw = @intFromPtr(ptr),
+        };
+    }
+    pub fn fromSpec(special: Special) PtrOrNum {
+        return switch (special) {
+            .integer => |num| fromInt(num),
+            .float => |num| fromFloat(num),
+        };
+    }
+
+    pub fn asPtr(self: PtrOrNum) *Agent {
+        std.debug.assert(!self.isNum());
+        return @ptrFromInt(self.raw);
+    }
+    pub fn asSpec(self: PtrOrNum) Special {
+        std.debug.assert(self.isNum());
+        return switch (self.raw & tag_mask) {
+            int_tag_bits => .{ .integer = asInt(self) },
+            float_tag_bits => .{ .float = asFloat(self) },
+            else => unreachable,
+        };
+    }
+
+    fn fromInt(num: i32) PtrOrNum {
+        const bits: u32 = @bitCast(num);
+        return .{ .raw = ((@as(usize, bits) << 2) | int_tag_bits) };
+    }
+    fn fromFloat(num: f32) PtrOrNum {
+        const bits: u32 = @bitCast(num);
+        return .{ .raw = ((@as(usize, bits) << 2) | float_tag_bits) };
+    }
+
+    fn asInt(self: PtrOrNum) i32 {
+        return @bitCast(@as(u32, @truncate(self.raw >> 2)));
+    }
+    fn asFloat(self: PtrOrNum) f32 {
+        return @bitCast(@as(u32, @truncate(self.raw >> 2)));
+    }
+};
+
 pub const Name = struct {
     /// Tagged pointer to the value parked on the name:
     ///   0          - empty, nothing parked yet
-    ///   ptr | 0b0  - *Agent
-    ///   ptr | 0b1  - *Name
+    ///   ptr | 0b00  - *Agent
+    ///   ptr | 0b01  - *Name
     /// Pointers are aligned, so the lowest bit is free to hold the tag.
+    /// For numbers
+    ///   (payload << 2) | 0b10 - integer
+    ///   (payload << 2) | 0b11 - float
     box: std.atomic.Value(usize),
     arrivals: if (count_arrivals) std.atomic.Value(u8) else void,
 
@@ -33,25 +98,26 @@ pub const Name = struct {
     const count_arrivals = Config.check_name_arrivals;
 
     const empty_box: usize = 0;
-    const name_tag_bit: usize = 0b1;
+    const name_tag_bits: usize = 0b01;
+    const tag_mask: usize = 0b11;
 
     comptime {
-        std.debug.assert(@alignOf(Agent) > name_tag_bit and @alignOf(Name) > name_tag_bit);
+        std.debug.assert(@alignOf(Agent) > name_tag_bits and @alignOf(Name) > name_tag_bits);
         std.debug.assert(count_arrivals or @sizeOf(Name) == @sizeOf(usize));
     }
 
     fn encode(val: Value) usize {
         return switch (val) {
-            .agent => |agent| @intFromPtr(agent),
-            .name => |name| @intFromPtr(name) | name_tag_bit,
+            .agent => |agent| agent.raw,
+            .name => |name| @intFromPtr(name) | name_tag_bits,
             .special => unreachable,
         };
     }
 
     fn decode(word: usize) ?Value {
         if (word == empty_box) return null;
-        if (word & name_tag_bit != 0) return .{ .name = @ptrFromInt(word & ~name_tag_bit) };
-        return .{ .agent = @ptrFromInt(word) };
+        if (word & tag_mask == name_tag_bits) return .{ .name = @ptrFromInt(word & ~name_tag_bits) };
+        return .{ .agent = .{ .raw = word } };
     }
 
     pub fn assertArrival(name: *Name) void {
@@ -71,7 +137,7 @@ pub const Name = struct {
     /// This function is used to check if the name chain
     /// contains an agent at the end or not
     /// without changing the chain
-    pub fn unwind(name: *const Name) ?*Agent {
+    pub fn unwind(name: *const Name) ?PtrOrNum {
         var node = name;
         while (node.load()) |val| {
             switch (val) {
@@ -180,15 +246,15 @@ pub const Special = union(enum) {
 
 pub const Value = union(enum) {
     name: *Name,
-    agent: *Agent,
+    agent: PtrOrNum,
 
     // specials are special in the fact that they can not interact directly
     special: Special,
 
-    pub fn getAgent(val: Value) ?*Agent {
+    pub fn getAgent(val: Value) ?PtrOrNum {
         return switch (val) {
             .name => |name| name.unwind(),
-            .agent => |agent| agent,
+            .agent => |ptr_or_num| ptr_or_num,
             else => unreachable,
         };
     }
@@ -216,8 +282,8 @@ pub const EquationUnnormalized = struct {
 };
 
 pub const Equation = struct {
-    lhs: *Agent,
-    rhs: *Agent,
+    lhs: PtrOrNum,
+    rhs: PtrOrNum,
 };
 
 test "resolve" {
@@ -236,15 +302,16 @@ test "resolve" {
     const a = try name_heap.allocOne();
     const b = try name_heap.allocOne();
     const agent = try agent_heap.allocOne();
+    const ptr_or_num = PtrOrNum.fromPtr(agent);
     agent.* = .{ .id = 0 };
     a.* = .empty;
     b.* = .empty;
     try std.testing.expect(a.swap(.{ .name = b }) == null);
-    try std.testing.expect(b.swap(.{ .agent = agent }) == null);
-    try std.testing.expectEqual(agent, a.unwind().?);
+    try std.testing.expect(b.swap(.{ .agent = ptr_or_num }) == null);
+    try std.testing.expectEqual(ptr_or_num, a.unwind().?);
 
     const resolved = (Value{ .name = a }).resolve(name_heap);
-    try std.testing.expectEqual(agent, resolved.agent);
+    try std.testing.expectEqual(ptr_or_num, resolved.agent);
     try std.testing.expectEqual(.free, @as(*Optional, @fieldParentPtr("item", a)).*);
     try std.testing.expectEqual(.free, @as(*Optional, @fieldParentPtr("item", b)).*);
 
@@ -260,8 +327,8 @@ test "Name: second arrival gets the parked value" {
     var n: Name = .empty;
 
     try std.testing.expect(n.load() == null);
-    try std.testing.expect(n.swap(.{ .agent = &a }) == null);
-    try std.testing.expectEqual(&a, n.swap(.{ .agent = &b }).?.agent);
+    try std.testing.expect(n.swap(.{ .agent = PtrOrNum.fromPtr(&a) }) == null);
+    try std.testing.expectEqual(PtrOrNum.fromPtr(&a), n.swap(.{ .agent = PtrOrNum.fromPtr(&b) }).?.agent);
 }
 
 test "Name: arrivals are counted when enabled" {
@@ -271,4 +338,19 @@ test "Name: arrivals are counted when enabled" {
     n.assertArrival();
     n.assertArrival();
     try std.testing.expectEqual(2, n.arrivals.load(.monotonic));
+}
+
+test "PtrOrNum: decode and encode ptr returns same ptr" {
+    var a: Agent = .{ .id = 0 };
+    const ptr_a = &a;
+    const ptr_or_num = PtrOrNum.fromPtr(ptr_a);
+
+    try std.testing.expectEqual(ptr_a, ptr_or_num.asPtr());
+}
+
+test "PtrOrNum: decode and encode Special returns same Special" {
+    const a: Special = .{ .integer = 1 };
+    const ptr_or_num = PtrOrNum.fromSpec(a);
+
+    try std.testing.expectEqual(a, ptr_or_num.asSpec());
 }
