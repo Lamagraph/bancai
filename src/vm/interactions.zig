@@ -108,11 +108,11 @@ fn evalCondition(c: *Core, lagent: *Agent, ragent: *Agent, instructions: []Condi
 
 pub fn evalEquation(c: *Core, eq: Equation) !void {
     var lagent = eq.lhs;
-    if (lagent.rc > 1) {
+    if (lagent.rc > 1 and !Builtin.isDuplicator(eq.rhs.id)) {
         lagent = try Builtin.reference_duplicator.cow(c, lagent);
     }
     var ragent = eq.rhs;
-    if (ragent.rc > 1) {
+    if (ragent.rc > 1 and !Builtin.isDuplicator(eq.lhs.id)) {
         ragent = try Builtin.reference_duplicator.cow(c, ragent);
     }
 
