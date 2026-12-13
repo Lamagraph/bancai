@@ -298,8 +298,8 @@ inline fn prepareActivePair(self: *Self, ap: AST.ActivePair) !?Profiler.Interact
     try self.global_ctx.pushNormalizedEquation(normalized);
 
     return .{
-        .lhs = if (normalized.lhs.isNum()) 0 else normalized.lhs.asPtr().id,
-        .rhs = if (normalized.rhs.isNum()) 0 else normalized.rhs.asPtr().id,
+        .lhs = if (normalized.lhs.isNum()) Builtin.number_id else normalized.lhs.asPtr().id,
+        .rhs = if (normalized.rhs.isNum()) Builtin.number_id else normalized.rhs.asPtr().id,
     };
 }
 

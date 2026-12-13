@@ -127,7 +127,7 @@ pub fn debugPrintInstruction(runtime: *const Runtime, conditioned_rules: []Condi
                     std.debug.print("PUT INTO {} PORT", .{port});
                 },
                 .mk_ptr_or_num => |ptr_or_num| {
-                    std.debug.print("MKSPECIAL {any}", .{ptr_or_num});
+                    std.debug.print("MKPTR_OR_NUM {any}", .{ptr_or_num});
                 },
             }
         }

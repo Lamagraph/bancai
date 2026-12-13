@@ -40,30 +40,28 @@ fn evalCondition(c: *Core, lagent: PtrOrNum, ragent: PtrOrNum, instructions: []C
         switch (instr.tag) {
             .put_port => |port| {
                 const _owner = if (port.owner == .lhs) lagent else ragent;
-                registers[instr.result] = val: switch (_owner.isNum()) {
-                    false => {
-                        const owner = _owner.asPtr();
-                        const idx = port.idx orelse break :val .{ .agent = owner };
-                        owner.ports[idx] = owner.ports[idx].resolve(c.local_ctx.name_heap);
-                        switch (owner.ports[idx]) {
-                            .agent => |ptr_or_num| {
-                                if (ptr_or_num.isNum()) {
-                                    break :val .{ .special = ptr_or_num.asSpec() };
-                                } else {
-                                    break :val .{ .agent = ptr_or_num.asPtr() };
-                                }
-                            },
-                            .name => {
-                                std.debug.print("No value on name\n", .{});
-                                return EvaluationError.EmptyName;
-                            },
-                            else => unreachable,
-                        }
-                    },
-                    true => {
+                registers[instr.result] = val: {
+                    if (_owner.isNum()) {
                         const spec = _owner.asSpec();
                         break :val .{ .special = spec };
-                    },
+                    }
+
+                    const owner = _owner.asPtr();
+                    const idx = port.idx orelse break :val .{ .agent = owner };
+                    owner.ports[idx] = owner.ports[idx].resolve(c.local_ctx.name_heap);
+                    switch (owner.ports[idx]) {
+                        .agent => |ptr_or_num| {
+                            if (ptr_or_num.isNum()) {
+                                break :val .{ .special = ptr_or_num.asSpec() };
+                            } else {
+                                break :val .{ .agent = ptr_or_num.asPtr() };
+                            }
+                        },
+                        .name => {
+                            std.debug.print("No value on name\n", .{});
+                            return EvaluationError.EmptyName;
+                        },
+                    }
                 };
             },
             .assert_id => |asserted_id| {
@@ -75,10 +73,10 @@ fn evalCondition(c: *Core, lagent: PtrOrNum, ragent: PtrOrNum, instructions: []C
                 }
             },
             .get_special => {
-                registers[instr.result] = if (registers[instr.lhs] == .agent)
-                    Condition.Register.CondValue{ .special = registers[instr.lhs].agent.ports[0].special }
+                registers[instr.result] = if (registers[instr.lhs] == .special)
+                    Condition.Register.CondValue{ .special = registers[instr.lhs].special }
                 else
-                    Condition.Register.CondValue{ .special = registers[instr.lhs].special };
+                    return error.WrongType;
             },
             .put_constant => |special| {
                 registers[instr.result] = Condition.Register.CondValue{ .special = special };

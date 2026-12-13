@@ -154,7 +154,6 @@ pub const Eraser = struct {
                     try erase(c, agent.asPtr());
                 }
             },
-            .special => {},
         }
     }
 };
@@ -217,9 +216,6 @@ const copying_duplicator = struct {
                 .agent => |connected_agent| {
                     ag_copy.ports[idx] = Value{ .agent = try makeCopy(ctx, port_idx, connected_agent) };
                 },
-                .special => |special| {
-                    ag_copy.ports[idx] = Value{ .special = special };
-                },
             }
         }
         return PtrOrNum.fromPtr(ag_copy);
@@ -262,7 +258,6 @@ const copying_duplicator = struct {
                 .agent => |connected_agent| {
                     agent.ports[idx] = Value{ .agent = try copyNames(ctx, connected_agent) };
                 },
-                .special => {},
             }
         }
         return PtrOrNum.fromPtr(agent);
@@ -364,18 +359,9 @@ pub fn number(c: *Core, self: PtrOrNum, _other: PtrOrNum) BuiltinAgentError!void
 
     const getSecondValue = struct {
         pub fn getSecondValue(port: *Value, _c: *Core) ?Special {
+            port.* = port.*.resolve(_c.local_ctx.name_heap);
             switch (port.*) {
-                .name => {
-                    port.* = port.*.resolve(_c.local_ctx.name_heap);
-                    if (port.* == .agent) {
-                        if (port.*.agent.isNum()) {
-                            return port.*.agent.asSpec();
-                        }
-                    }
-                    const agent = if (port.* == .agent) port.*.agent.asPtr() else return null;
-                    defer _c.local_ctx.freeOneAgent(agent);
-                    return agent.ports[0].special;
-                },
+                .name => return null,
                 .agent => |ptr_or_num| {
                     if (ptr_or_num.isNum()) return ptr_or_num.asSpec();
                     const agent = ptr_or_num.asPtr();
@@ -385,7 +371,6 @@ pub fn number(c: *Core, self: PtrOrNum, _other: PtrOrNum) BuiltinAgentError!void
                     }
                     return result;
                 },
-                .special => |special| return special,
             }
         }
     }.getSecondValue;
@@ -409,7 +394,6 @@ pub fn number(c: *Core, self: PtrOrNum, _other: PtrOrNum) BuiltinAgentError!void
         try c.local_ctx.pushEquation(eq);
         return;
     };
-    // defer c.local_ctx.freeOneAgent(self);
     defer c.local_ctx.freeOneAgent(other);
 
     const ret = switch (other.id) {
@@ -424,9 +408,6 @@ pub fn number(c: *Core, self: PtrOrNum, _other: PtrOrNum) BuiltinAgentError!void
         else => unreachable,
     };
 
-    // const ret_ag = try c.createAgent(self.id);
-    // ret_ag.ports[0] = Value{ .special = ret };
-
     const eq = EquationUnnormalized{
         .lhs = other.ports[0],
         .rhs = .{ .agent = PtrOrNum.fromSpec(ret) },
@@ -436,7 +417,6 @@ pub fn number(c: *Core, self: PtrOrNum, _other: PtrOrNum) BuiltinAgentError!void
 
 pub fn make_random_list(c: *Core, _self: PtrOrNum, other: PtrOrNum) BuiltinAgentError!void {
     const self = _self.asPtr();
-    // const number_id = BuiltinNameMap.get(number_builtin_ident).?;
     if (!(other.isNum())) return BuiltinAgentError.NoRuleSpecified;
 
     const num_special = other.asSpec();

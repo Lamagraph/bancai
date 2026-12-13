@@ -114,8 +114,7 @@ fn getAgentSymbolNested(runtime: *const Runtime, ptr_or_num: PtrOrNum, stream: *
     }
     const ag = ptr_or_num.asPtr();
     const name = runtime.agent_id_map.findKey(ag.id);
-    if (!runtime.agent_id_map.isNumber(ag.id) or Config.debug_printing.print_interactions)
-        try stream.write("{s}(", .{name.?});
+    try stream.write("{s}(", .{name.?});
 
     const arity = runtime.agent_arities.arityOf(ag.id);
 
@@ -147,20 +146,9 @@ fn getAgentSymbolNested(runtime: *const Runtime, ptr_or_num: PtrOrNum, stream: *
             .agent => |new_ag| {
                 try getAgentSymbolNested(runtime, new_ag, stream);
             },
-            .special => |special| {
-                switch (special) {
-                    .float => |float| {
-                        try stream.write("{}", .{float});
-                    },
-                    .integer => |integer| {
-                        try stream.write("{}", .{integer});
-                    },
-                }
-            },
         }
     }
-    if (!runtime.agent_id_map.isNumber(ag.id) or Config.debug_printing.print_interactions)
-        try stream.write(")", .{});
+    try stream.write(")", .{});
 }
 
 pub fn getAgentSymbol(runtime: *const Runtime, gpa: std.mem.Allocator, ptr_or_num: PtrOrNum) ![]const u8 {

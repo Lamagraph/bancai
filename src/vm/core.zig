@@ -123,11 +123,6 @@ pub fn createAgent(c: *Core, id: Agent.Id) !*Agent {
     return ag;
 }
 
-pub fn createNumberAgent(num: Types.Special) !PtrOrNum {
-    const ptr_or_num = PtrOrNum.fromSpec(num);
-    return ptr_or_num;
-}
-
 /// Core owns none of these by allocation - the runtime, the heaps and the
 /// equation fetcher are all created and destroyed by the VM, which is what
 /// lets it hand out per-thread heaps in the multithreaded setup. Core just

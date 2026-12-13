@@ -17,6 +17,11 @@ pub const Agent = struct {
 };
 
 pub const PtrOrNum = struct {
+    /// A structure for storing integer, float or pointer to Agent.
+    /// Pointers are at least 4-byte aligned, so the lowest 2 bits are free to hold the tag:
+    ///   0b00 - *Agent
+    ///   (payload << 2) | 0b10 - integer
+    ///   (payload << 2) | 0b11 - float
     raw: usize,
 
     comptime {
@@ -83,10 +88,9 @@ pub const Name = struct {
     ///   0          - empty, nothing parked yet
     ///   ptr | 0b00  - *Agent
     ///   ptr | 0b01  - *Name
-    /// Pointers are aligned, so the lowest bit is free to hold the tag.
-    /// For numbers
     ///   (payload << 2) | 0b10 - integer
     ///   (payload << 2) | 0b11 - float
+    /// Pointers are at least 4-byte aligned, so the lowest 2 bits are free to hold the tag.
     box: std.atomic.Value(usize),
     arrivals: if (count_arrivals) std.atomic.Value(u8) else void,
 
@@ -110,7 +114,6 @@ pub const Name = struct {
         return switch (val) {
             .agent => |agent| agent.raw,
             .name => |name| @intFromPtr(name) | name_tag_bits,
-            .special => unreachable,
         };
     }
 
@@ -143,7 +146,6 @@ pub const Name = struct {
             switch (val) {
                 .name => |next| node = next,
                 .agent => |agent| return agent,
-                .special => unreachable,
             }
         }
         return null;
@@ -248,14 +250,10 @@ pub const Value = union(enum) {
     name: *Name,
     agent: PtrOrNum,
 
-    // specials are special in the fact that they can not interact directly
-    special: Special,
-
     pub fn getAgent(val: Value) ?PtrOrNum {
         return switch (val) {
             .name => |name| name.unwind(),
             .agent => |ptr_or_num| ptr_or_num,
-            else => unreachable,
         };
     }
 
