@@ -4,11 +4,18 @@ const Types = @import("../types.zig");
 const Equation = Types.Equation;
 const EquationFetcher = @import("../equation_fetcher.zig");
 const Selector = @import("../selection/selector.zig").Selector;
-const RoundRobin = @import("../selection/round_robin.zig");
 const Error = std.mem.Allocator.Error;
 
+const selection = @import("config").selection;
+const Strategy = switch (selection) {
+    .round_robin => @import("../selection/round_robin.zig"),
+    .random_start => @import("../selection/random_start.zig"),
+    .random_permutation => @import("../selection/random_permutation.zig"),
+};
+
+const FetcherSelector = Selector(EquationFetcher, Strategy);
+
 const Self = @This();
-const FetcherSelector = Selector(EquationFetcher, RoundRobin);
 
 fetchers: []const EquationFetcher,
 users: []User,
@@ -63,13 +70,21 @@ const User = struct {
 pub fn init(gpa: std.mem.Allocator, fetchers: []const EquationFetcher) !Self {
     if (fetchers.len == 0) return error.InvalidSlotCount;
 
+    if (selection == .random_permutation and fetchers.len - 1 > Strategy.capacity)
+        return error.InvalidSlotCount;
+
     const users = try gpa.alloc(User, fetchers.len);
 
     for (users, 0..) |*user, index| {
         user.* = .{
             .index = index,
             .fetchers = fetchers,
-            .selector = .init(.{ .start = index }),
+            // Peer index i maps to slot i + 1 after excluding ourselves.
+            // Distinct, reproducible seeds keep random streams worker-local.
+            .selector = .init(switch (selection) {
+                .round_robin => .{ .start = index },
+                .random_start, .random_permutation => .{ .seed = index },
+            }),
         };
     }
 
