@@ -2,6 +2,7 @@ const std = @import("std");
 const HeapKind = @import("src/shared_runtime/memory.zig").HeapKind;
 
 const FetcherKind = enum { locked, work_stealing };
+const Selection = enum { round_robin, random_start, random_permutation };
 
 pub const DebugPrintConfig = struct {
     print_compiled_instructions: bool = false,
@@ -52,6 +53,13 @@ fn addMultithreadingOptions(
         "Multithreaded equation fetcher (default: work_stealing)",
     ) orelse .work_stealing;
     options.addOption(FetcherKind, "fetcher", fetcher);
+
+    const selection = b.option(
+        Selection,
+        "selection",
+        "Peer selection for work stealing (default: random_start)",
+    ) orelse .random_start;
+    options.addOption(Selection, "selection", selection);
 
     const max_empty_scans = b.option(
         usize,

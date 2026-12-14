@@ -50,3 +50,79 @@ test "round robin cycles through peers after early exits" {
         try expect(it.next() == &items[index]);
     }
 }
+
+const RandomStart = @import("random_start.zig");
+const RandomPermutation = @import("random_permutation.zig");
+
+test "each strategy visits every peer once and excludes the owner" {
+    // Excluding one owner from 65 slots also exercises the full 64-bit bitmap.
+    var items: [RandomPermutation.capacity + 1]u8 = undefined;
+
+    for (&items, 0..) |*item, i| item.* = @intCast(i);
+
+    inline for (.{ RoundRobin, RandomStart, RandomPermutation }) |Strategy| {
+        var selector = Selector(u8, Strategy).init(if (Strategy == RoundRobin)
+            .{}
+        else
+            .{ .seed = 42 });
+
+        for ([_]usize{ 1, 2, 7, 64, items.len }) |len| {
+            for (0..len) |owner| {
+                var seen = std.StaticBitSet(items.len).empty;
+                var it = selector.candidatesExcept(items[0..len], owner);
+
+                while (it.next()) |item| {
+                    try expect(item.* != owner);
+                    try expect(!seen.isSet(item.*));
+                    seen.set(item.*);
+                }
+
+                try expect(seen.count() == len - 1);
+                try expect(it.next() == null);
+            }
+        }
+    }
+}
+
+test "both randomized strategies vary the first peer" {
+    const items = [_]u8{ 0, 1, 2, 3, 4, 5, 6, 7, 8 };
+    const owner = items.len - 1;
+    inline for (.{ RandomStart, RandomPermutation }) |Strategy| {
+        var selector = Selector(u8, Strategy).init(.{ .seed = 1 });
+        var starts = std.StaticBitSet(items.len).empty;
+        for (0..8) |_| {
+            var it = selector.candidatesExcept(&items, owner);
+            starts.set(it.next().?.*);
+        }
+        try expect(starts.count() > 1);
+    }
+}
+
+test "random start preserves cyclic order" {
+    const items = [_]u8{ 0, 1, 2, 3, 4, 5, 6, 7, 8 };
+    const peer_count = items.len - 1;
+    var selector = Selector(u8, RandomStart).init(.{ .seed = 1 });
+
+    for (0..8) |_| {
+        var it = selector.candidatesExcept(&items, peer_count);
+        const first: usize = it.next().?.*;
+        for (1..peer_count) |offset| {
+            try expect(it.next() == &items[(first + offset) % peer_count]);
+        }
+    }
+}
+
+test "random permutation can visit peers in non-cyclic order" {
+    const items = [_]u8{ 0, 1, 2, 3, 4, 5, 6, 7, 8 };
+    const peer_count = items.len - 1;
+    var selector = Selector(u8, RandomPermutation).init(.{ .seed = 1 });
+
+    for (0..8) |_| {
+        var it = selector.candidatesExcept(&items, peer_count);
+        const first: usize = it.next().?.*;
+        for (1..peer_count) |offset| {
+            if (it.next() != &items[(first + offset) % peer_count]) return;
+        }
+    }
+    return error.ExpectedNonCyclicOrder;
+}
