@@ -578,3 +578,48 @@ fn expectQueuesEmpty(vm: *const VM) !void {
         try std.testing.expect(fetcher.fetch() == null);
     }
 }
+
+test "the VM and worker zero take turns using the same heaps across reductions" {
+    const gpa = std.testing.allocator;
+    var runtime = try Runtime.init(gpa, gpa, .{
+        .path = "test.in",
+        .contents = "",
+        .tokens = &.{},
+    });
+    defer runtime.deinit();
+
+    var profiler = Profiler.init(&runtime, null, null);
+    defer profiler.deinit();
+
+    var vm = try VM.init(&runtime, GlobalCtx.testConfig(), &profiler);
+    defer vm.deinit();
+
+    const multi = &vm.vmode.m;
+    const main = vm.main_core.local_ctx;
+    const zero = multi.slots[0].core.local_ctx;
+    const peer = multi.slots[1].core.local_ctx;
+    const shared = BuildConfig.multi_heap == .shared;
+    try std.testing.expectEqual(vm.global_ctx.agent_heap.ptr, main.agent_heap.ptr);
+    try std.testing.expectEqual(vm.global_ctx.name_heap.ptr, main.name_heap.ptr);
+    try std.testing.expectEqual(main.agent_heap.ptr, zero.agent_heap.ptr);
+    try std.testing.expectEqual(main.name_heap.ptr, zero.name_heap.ptr);
+    try std.testing.expectEqual(shared, zero.agent_heap.ptr == peer.agent_heap.ptr);
+    try std.testing.expectEqual(shared, zero.name_heap.ptr == peer.name_heap.ptr);
+    try std.testing.expectEqual(shared, main.agent_heap.vtable.getUsage != null);
+
+    try multi.start();
+    defer multi.exit();
+
+    const eraser_id = Builtin.BuiltinNameMap.get("Eraser").?;
+
+    for (0..3) |_| {
+        const lhs = try vm.main_core.createAgent(eraser_id);
+        const rhs = try vm.main_core.createNumberAgent(.{ .integer = 1 });
+        try vm.global_ctx.pushNormalizedEquation(.{ .lhs = lhs, .rhs = rhs });
+        try multi.eval();
+        try expectQueuesEmpty(&vm);
+
+        const name = try vm.global_ctx.name_heap.allocOne();
+        main.name_heap.freeOne(name);
+    }
+}
