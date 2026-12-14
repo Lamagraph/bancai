@@ -220,23 +220,17 @@ pub const Equation = struct {
     rhs: *Agent,
 };
 
-test "resolve" {
+test "resolving a name chain returns the agent and frees both names" {
     const gpa = std.testing.allocator;
 
-    var basic_name_heap: memory.BasicHeap(Name) = try .init(gpa, 20);
+    var basic_name_heap: memory.BasicHeap(Name) = try .init(gpa, 2);
     defer basic_name_heap.deinit(gpa);
 
-    var basic_agent_heap: memory.BasicHeap(Agent) = try .init(gpa, 20);
-    defer basic_agent_heap.deinit(gpa);
-
-    var name_heap = basic_name_heap.heap();
-    var agent_heap = basic_agent_heap.heap();
-    const Optional = memory.BasicHeap(Name).Optional;
-
+    const name_heap = basic_name_heap.heap();
     const a = try name_heap.allocOne();
     const b = try name_heap.allocOne();
-    const agent = try agent_heap.allocOne();
-    agent.* = .{ .id = 0 };
+    var target: Agent = .{ .id = 0 };
+    const agent = &target;
     a.* = .empty;
     b.* = .empty;
     try std.testing.expect(a.swap(.{ .name = b }) == null);
@@ -245,13 +239,25 @@ test "resolve" {
 
     const resolved = (Value{ .name = a }).resolve(name_heap);
     try std.testing.expectEqual(agent, resolved.agent);
-    try std.testing.expectEqual(.free, @as(*Optional, @fieldParentPtr("item", a)).*);
-    try std.testing.expectEqual(.free, @as(*Optional, @fieldParentPtr("item", b)).*);
 
+    // Resolving the chain must release both slots in this two-name heap.
     const c = try name_heap.allocOne();
-    c.* = .empty;
-    try std.testing.expectEqual(c, (Value{ .name = c }).resolve(name_heap).name);
-    try std.testing.expect(c.unwind() == null);
+    const d = try name_heap.allocOne();
+    try std.testing.expect(c != d);
+}
+
+test "resolving an empty name keeps the original name alive" {
+    var storage = try memory.BasicHeap(Name).init(std.testing.allocator, 1);
+    defer storage.deinit(std.testing.allocator);
+    const heap = storage.heap();
+    const name = try heap.allocOne();
+    name.* = .empty;
+
+    const resolved = (Value{ .name = name }).resolve(heap);
+
+    try std.testing.expectEqual(name, resolved.name);
+    try std.testing.expect(name.unwind() == null);
+    try std.testing.expectError(error.OutOfMemory, heap.allocOne());
 }
 
 test "Name: second arrival gets the parked value" {

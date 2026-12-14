@@ -130,22 +130,27 @@ pub fn LockedHeap(comptime T: type) type {
 pub fn BasicHeap(comptime T: type) type {
     return struct {
         const Self = @This();
-        pub const Optional = union(enum) {
+
+        // WARNING:(kogora) In Debug, Zig 0.17 may copy the entire union just to
+        // check its tag. TSan can report a race when findFree scans an occupied
+        // entry while a worker modifies its item.
+        // https://codeberg.org/ziglang/zig/issues/36982
+        const Entry = union(enum) {
             free: void,
             item: T,
         };
 
-        items: []Optional,
+        entries: []Entry,
         free_idx: usize,
         capacity: usize,
         free_count: usize,
         peak: if (Config.debug_printing.print_memory_usage) usize else void,
 
         pub fn init(gpa: std.mem.Allocator, capacity: usize) !Self {
-            const items = try gpa.alloc(Optional, capacity);
-            @memset(items, .free);
+            const entries = try gpa.alloc(Entry, capacity);
+            @memset(entries, .free);
             return .{
-                .items = items,
+                .entries = entries,
                 .capacity = capacity,
                 .free_idx = 0,
                 .free_count = capacity,
@@ -154,7 +159,7 @@ pub fn BasicHeap(comptime T: type) type {
         }
 
         pub fn deinit(self: *Self, gpa: std.mem.Allocator) void {
-            gpa.free(self.items);
+            gpa.free(self.entries);
         }
 
         const vtable: Heap(T).VTable = .{
@@ -173,14 +178,14 @@ pub fn BasicHeap(comptime T: type) type {
 
             if (self.findFree()) |idx| {
                 self.free_idx = idx;
-                self.items[idx] = .{ .item = undefined };
+                self.entries[idx] = .{ .item = undefined };
                 self.free_count -= 1;
                 if (Config.debug_printing.print_memory_usage) {
                     const used = self.capacity - self.free_count;
                     self.peak = @max(self.peak, used);
                 }
 
-                return &self.items[idx].item;
+                return &self.entries[idx].item;
             }
 
             return error.OutOfMemory;
@@ -188,10 +193,10 @@ pub fn BasicHeap(comptime T: type) type {
 
         fn findFree(self: *Self) ?usize {
             for (self.free_idx..self.capacity) |idx|
-                if (self.items[idx] == .free) return idx;
+                if (self.entries[idx] == .free) return idx;
 
             for (0..self.free_idx) |idx|
-                if (self.items[idx] == .free) return idx;
+                if (self.entries[idx] == .free) return idx;
 
             return null;
         }
@@ -199,21 +204,21 @@ pub fn BasicHeap(comptime T: type) type {
         fn freeOne(ctx: *anyopaque, elem: *T) void {
             const self: *Self = @ptrCast(@alignCast(ctx));
 
-            const real_elem: *Optional = @fieldParentPtr("item", elem);
+            const entry: *Entry = @fieldParentPtr("item", elem);
 
-            if (Config.debug_printing.print_frees and real_elem.* == .free) {
+            if (Config.debug_printing.print_frees and entry.* == .free) {
                 std.debug.print("Double-free\n", .{});
                 return;
             }
 
-            real_elem.* = .free;
+            entry.* = .free;
             self.free_count += 1;
         }
 
         fn getUsage(ctx: *anyopaque) Usage {
             if (Config.debug_printing.print_memory_usage) {
                 const self: *Self = @ptrCast(@alignCast(ctx));
-                const used = self.items.len - self.free_count;
+                const used = self.entries.len - self.free_count;
                 defer self.peak = 0;
 
                 return .{
@@ -236,11 +241,9 @@ pub fn BasicHeap(comptime T: type) type {
 
             @memset(&agent_structure_list, 0);
 
-            for (self.items) |maybe_item| {
-                switch (maybe_item) {
-                    .item => |agent| {
-                        agent_structure_list[agent.id] += 1;
-                    },
+            for (self.entries) |entry| {
+                switch (entry) {
+                    .item => |agent| agent_structure_list[agent.id] += 1,
                     .free => {},
                 }
             }
@@ -276,7 +279,7 @@ pub fn ObjPool(comptime T: type) type {
 
         pub fn init(gpa: std.mem.Allocator, capacity: usize) !Self {
             const items = try gpa.alloc(Optional, capacity);
-            blockInit(items);
+            initBlock(items);
             return .{
                 .items = items,
                 .capacity = capacity,
@@ -338,7 +341,7 @@ pub fn ObjPool(comptime T: type) type {
             }
         }
 
-        fn blockInit(items: []Optional) void {
+        fn initBlock(items: []Optional) void {
             for (0..items.len) |i| {
                 if (i == items.len - 1) {
                     items[i] = .{ .ptr = null };
