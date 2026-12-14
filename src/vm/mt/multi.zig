@@ -5,21 +5,21 @@ const Runtime = @import("shared_runtime");
 
 const Core = @import("../core.zig");
 const VmError = @import("../core_types.zig").Error;
+const SearchPolicy = @import("search_policy.zig");
 const Config = @import("../config.zig").Config;
 const GlobalCtx = @import("../global_ctx.zig").GlobalCtx;
 
 const MainCtrl = @import("main_ctrl.zig");
 const DoorBell = @import("door_bell.zig").DoorBell;
-const Ring = @import("door_bell.zig").Ring;
-const Slot = @import("slot.zig").Slot;
+const Slot = @import("slot.zig");
 
 const log = std.log.scoped(.vm);
 
 pub const VmState = enum {
-    vm_init,
-    vm_eval,
-    vm_stop,
-    vm_exit,
+    init,
+    eval,
+    stop,
+    exit,
 };
 
 var available_core_id: u32 = 0;
@@ -29,10 +29,11 @@ pub const Multi = struct {
     bell: *DoorBell,
 
     state: VmState,
+    policy: SearchPolicy = .{},
 
     slots: []Slot,
 
-    fn slotsDeinit(
+    fn deinitSlots(
         slots: []Slot,
         global_ctx: GlobalCtx,
         gpa: std.mem.Allocator,
@@ -44,7 +45,7 @@ pub const Multi = struct {
         gpa.free(slots);
     }
 
-    fn slotsInit(
+    fn initSlots(
         runtime: *Runtime,
         global_ctx: GlobalCtx,
         slots_cnt: usize,
@@ -70,12 +71,12 @@ pub const Multi = struct {
         return slots;
     }
 
-    fn mainCtrlDeinit(main_ctrl: *MainCtrl, gpa: std.mem.Allocator) void {
+    fn deinitMainCtrl(main_ctrl: *MainCtrl, gpa: std.mem.Allocator) void {
         main_ctrl.deinit();
         gpa.destroy(main_ctrl);
     }
 
-    fn mainCtrlInit(gpa: std.mem.Allocator) !*MainCtrl {
+    fn initMainCtrl(gpa: std.mem.Allocator) !*MainCtrl {
         const main_ctrl = try gpa.create(MainCtrl);
         errdefer gpa.destroy(main_ctrl);
 
@@ -83,11 +84,11 @@ pub const Multi = struct {
         return main_ctrl;
     }
 
-    fn bellDeinit(bell: *DoorBell, gpa: std.mem.Allocator) void {
+    fn deinitBell(bell: *DoorBell, gpa: std.mem.Allocator) void {
         gpa.destroy(bell);
     }
 
-    fn bellInit(gpa: std.mem.Allocator, io: std.Io) !*DoorBell {
+    fn initBell(gpa: std.mem.Allocator, io: std.Io) !*DoorBell {
         const bell = try gpa.create(DoorBell);
         bell.* = DoorBell.init(io);
         return bell;
@@ -98,9 +99,9 @@ pub const Multi = struct {
         global_ctx: GlobalCtx,
         gpa: std.mem.Allocator,
     ) void {
-        mainCtrlDeinit(self.main_ctrl, gpa);
-        slotsDeinit(self.slots, global_ctx, gpa);
-        bellDeinit(self.bell, gpa);
+        deinitMainCtrl(self.main_ctrl, gpa);
+        deinitSlots(self.slots, global_ctx, gpa);
+        deinitBell(self.bell, gpa);
     }
 
     pub fn init(
@@ -114,24 +115,24 @@ pub const Multi = struct {
             return VmError.NotSupported;
         }
 
-        const bell = try bellInit(gpa, io);
-        errdefer bellDeinit(bell, gpa);
+        const bell = try initBell(gpa, io);
+        errdefer deinitBell(bell, gpa);
 
-        const slots = try slotsInit(runtime, global_ctx, slot_cnt, bell, gpa);
-        errdefer slotsDeinit(slots, global_ctx, gpa);
+        const slots = try initSlots(runtime, global_ctx, slot_cnt, bell, gpa);
+        errdefer deinitSlots(slots, global_ctx, gpa);
 
-        const main_ctrl = try mainCtrlInit(gpa);
-        errdefer mainCtrlDeinit(main_ctrl, gpa);
+        const main_ctrl = try initMainCtrl(gpa);
+        errdefer deinitMainCtrl(main_ctrl, gpa);
 
         return .{
-            .state = VmState.vm_init,
+            .state = .init,
             .slots = slots,
             .main_ctrl = main_ctrl,
             .bell = bell,
         };
     }
 
-    pub fn anyCoreThreadSpawned(self: *Multi) bool {
+    pub fn hasCoreThreads(self: *Multi) bool {
         for (self.slots) |*slot| {
             if (slot.thread != null) {
                 return true;
@@ -164,100 +165,107 @@ pub const Multi = struct {
         self.state = state;
     }
 
-    pub const Transition = struct {
-        const ScatterFn = *const fn (*Slot) VmError!void;
-
-        pub const GatherState = struct {
-            all_done: bool,
-            any_busy: bool,
-
-            pub fn init() GatherState {
-                return .{ .all_done = true, .any_busy = false };
-            }
-        };
-
-        const GatherFn = *const fn (*Slot, *GatherState) VmError!void;
-
-        from_state: VmState,
-        to_state: VmState,
-        scatter: ScatterFn,
-        gather: GatherFn,
-        rescatter: ?ScatterFn = null,
-
-        const eval_transition: Transition = .{
-            .from_state = .vm_eval,
-            .to_state = .vm_stop,
-            .scatter = Slot.scatterEval,
-            .gather = Slot.gatherEvalDone,
-            .rescatter = Slot.rescatterIfIdle,
-        };
-
-        const stop_transition: Transition = .{
-            .from_state = .vm_stop,
-            .to_state = .vm_stop,
-            .scatter = Slot.scatterStop,
-            .gather = Slot.gatherStopped,
-        };
-
-        const exit_transition: Transition = .{
-            .from_state = .vm_exit,
-            .to_state = .vm_exit,
-            .scatter = Slot.scatterExit,
-            .gather = Slot.gatherExited,
-        };
-    };
-
-    fn run(self: *Multi, transition: Transition) VmError!?Ring {
-        const heard = self.bell.listen();
-
-        var state = Transition.GatherState.init();
+    fn transit(self: *Multi, comptime state: VmState) VmError!void {
         for (self.slots) |*slot| {
-            try transition.gather(slot, &state);
-        }
-
-        if (state.all_done) return null;
-
-        if (state.any_busy) {
-            if (transition.rescatter) |rescatter| {
-                for (self.slots) |*slot| {
-                    try rescatter(slot);
-                }
+            switch (state) {
+                .stop => try slot.scatterStop(),
+                .exit => slot.scatterExit(),
+                else => unreachable,
             }
         }
 
-        return heard;
-    }
+        self.setVmState(state);
 
-    fn transit(self: *Multi, transition: Transition) VmError!void {
-        for (self.slots) |*slot| {
-            try transition.scatter(slot);
-        }
+        while (true) {
+            const heard = self.bell.listen();
+            var all_done = true;
 
-        self.setVmState(transition.from_state);
+            for (self.slots) |*slot| {
+                const done = switch (state) {
+                    .stop => try slot.stopped(),
+                    .exit => slot.exited(),
+                    else => unreachable,
+                };
 
-        while (try self.run(transition)) |heard| {
+                if (!done) all_done = false;
+            }
+
+            if (all_done) return;
+
             self.bell.sleep(heard);
         }
-
-        self.setVmState(transition.to_state);
     }
 
     pub fn start(self: *Multi) !void {
-        std.debug.assert(!self.anyCoreThreadSpawned());
+        std.debug.assert(!self.hasCoreThreads());
 
         errdefer self.exit();
         try self.spawnCoreThreads();
-
-        try self.transit(Transition.stop_transition);
+        try self.transit(.stop);
     }
 
-    pub fn eval(self: *Multi) !void {
-        try self.transit(Transition.eval_transition);
+    fn assign(self: *Multi, selected: SearchPolicy.SlotSet) VmError!void {
+        var it = selected.iterator(.{});
+
+        while (it.next()) |index| {
+            try self.slots[index].assign();
+        }
+    }
+
+    fn observe(self: *Multi) VmError!SearchPolicy.Snapshot {
+        var snapshot: SearchPolicy.Snapshot = .{};
+
+        for (self.slots, 0..) |*slot, index| {
+            try slot.observe(index, &snapshot);
+        }
+
+        return snapshot;
+    }
+
+    pub fn eval(self: *Multi) VmError!void {
+        self.setVmState(.eval);
+        var applicants = SearchPolicy.SlotSet.empty;
+        applicants.setRangeValue(.{ .start = 0, .end = self.slots.len }, true);
+        try self.assign(self.policy.start(applicants));
+
+        while (true) {
+            const heard = self.bell.listen();
+            const snapshot = try self.observe();
+
+            switch (self.policy.decide(snapshot)) {
+                .wait => self.bell.sleep(heard),
+                .search => |selected| try self.assign(selected),
+                .finish => break,
+            }
+        }
+
+        self.setVmState(.stop);
     }
 
     pub fn exit(self: *Multi) void {
-        self.transit(Transition.exit_transition) catch unreachable;
-
+        self.transit(.exit) catch unreachable;
         self.killCoreThreadsUnsafe();
     }
 };
+
+test "a pending search cannot mask a worker failure" {
+    const WorkerCtrl = @import("worker_ctrl.zig");
+    const SigChannel = @import("signals.zig").SigChannel;
+    var bell = DoorBell.init(std.testing.io);
+    var channel = SigChannel.init();
+    var worker = WorkerCtrl.init(&channel, &bell);
+    var slots = [_]Slot{.{ .ctrl = &worker, .sig_ch = &channel, .core = undefined }};
+    var multi: Multi = .{
+        .main_ctrl = undefined,
+        .bell = &bell,
+        .slots = &slots,
+        .state = .eval,
+    };
+
+    try std.testing.expect(channel.putSignal(.search_sig));
+    worker.putState(.goner);
+    try std.testing.expectError(error.CoreFailed, multi.observe());
+
+    worker.putState(.corpse);
+    try std.testing.expectError(error.CoreFailed, multi.observe());
+}

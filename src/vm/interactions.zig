@@ -44,10 +44,7 @@ fn evalCondition(c: *Core, lagent: *Agent, ragent: *Agent, instructions: []Condi
                     owner.ports[idx] = owner.ports[idx].resolve(c.local_ctx.name_heap);
                     switch (owner.ports[idx]) {
                         .agent => |agent| break :agent agent,
-                        .name => {
-                            std.debug.print("No value on name\n", .{});
-                            return EvaluationError.EmptyName;
-                        },
+                        .name => return EvaluationError.EmptyName,
                         else => unreachable,
                     }
                 };

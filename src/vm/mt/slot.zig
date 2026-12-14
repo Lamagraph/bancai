@@ -11,125 +11,133 @@ const GlobalCtx = @import("../global_ctx.zig").GlobalCtx;
 const WorkerCtrl = @import("worker_ctrl.zig");
 const DoorBell = @import("door_bell.zig").DoorBell;
 const SigChannel = @import("signals.zig").SigChannel;
-const GatherState = @import("multi.zig").Multi.Transition.GatherState;
+const Snapshot = @import("search_policy.zig").Snapshot;
 
-pub const Slot = struct {
-    ctrl: *WorkerCtrl,
-    sig_ch: *SigChannel,
+const Self = @This();
 
-    core: Core,
-    thread: ?std.Thread = null,
+ctrl: *WorkerCtrl,
+sig_ch: *SigChannel,
 
-    pub fn deinit(
-        self: *Slot,
-        global_ctx: GlobalCtx,
-        gpa: std.mem.Allocator,
-    ) void {
-        std.debug.assert(self.thread == null);
+core: Core,
+thread: ?std.Thread = null,
 
-        gpa.destroy(self.sig_ch);
-        gpa.destroy(self.ctrl);
-        global_ctx.destroyLocal(self.core.local_ctx, gpa);
+pub fn deinit(
+    self: *Self,
+    global_ctx: GlobalCtx,
+    gpa: std.mem.Allocator,
+) void {
+    std.debug.assert(self.thread == null);
+
+    gpa.destroy(self.sig_ch);
+    gpa.destroy(self.ctrl);
+    global_ctx.destroyLocal(self.core.local_ctx, gpa);
+}
+
+pub fn init(
+    self: *Self,
+    raw_id: u32,
+    runtime: *Runtime,
+    bell: *DoorBell,
+    gpa: std.mem.Allocator,
+    global_ctx: GlobalCtx,
+) !void {
+    const ctx = global_ctx.createLocal(gpa);
+    errdefer global_ctx.destroyLocal(ctx, gpa);
+
+    const ctrl = try gpa.create(WorkerCtrl);
+    errdefer gpa.destroy(ctrl);
+
+    const sig_ch = try gpa.create(SigChannel);
+    errdefer gpa.destroy(sig_ch);
+
+    sig_ch.* = SigChannel.init();
+    ctrl.* = WorkerCtrl.init(sig_ch, bell);
+
+    self.* = .{
+        .ctrl = ctrl,
+        .sig_ch = sig_ch,
+        .core = Core.init(
+            CoreId{ .worker = raw_id },
+            .multiThread,
+            runtime,
+            Core.CoreCtrl{ .worker = ctrl },
+            ctx,
+            null,
+        ),
+    };
+}
+
+pub fn rawId(self: *const Self) u32 {
+    return self.core.id.worker;
+}
+
+pub fn scatterStop(self: *Self) VmError!void {
+    if (self.thread == null) {
+        return VmError.CoreFailed;
     }
 
-    pub fn init(
-        self: *Slot,
-        raw_id: u32,
-        runtime: *Runtime,
-        bell: *DoorBell,
-        gpa: std.mem.Allocator,
-        global_ctx: GlobalCtx,
-    ) !void {
-        const ctx = global_ctx.createLocal(gpa);
-        errdefer global_ctx.destroyLocal(ctx, gpa);
+    _ = self.sig_ch.putSignal(.stop_sig);
+}
 
-        const ctrl = try gpa.create(WorkerCtrl);
-        errdefer gpa.destroy(ctrl);
+pub fn assign(self: *Self) VmError!void {
+    if (self.thread == null) return VmError.CoreFailed;
+    if (!self.sig_ch.putSignal(.search_sig)) return VmError.CoreFailed;
+}
 
-        const sig_ch = try gpa.create(SigChannel);
-        errdefer gpa.destroy(sig_ch);
-
-        sig_ch.* = SigChannel.init();
-        ctrl.* = WorkerCtrl.init(sig_ch, bell);
-
-        self.* = .{
-            .ctrl = ctrl,
-            .sig_ch = sig_ch,
-            .core = Core.init(
-                CoreId{ .worker = raw_id },
-                .multiThread,
-                runtime,
-                Core.CoreCtrl{ .worker = ctrl },
-                ctx,
-                null,
-            ),
-        };
+pub fn scatterExit(self: *Self) void {
+    if (self.thread != null) {
+        _ = self.sig_ch.putSignal(.kill_sig);
     }
+}
 
-    pub fn rawId(slot: *const Slot) u32 {
-        return slot.core.id.worker;
+pub fn stopped(self: *Self) VmError!bool {
+    const pending = self.sig_ch.isPending();
+
+    return switch (self.ctrl.getState()) {
+        .goner, .corpse => VmError.CoreFailed,
+        .newborn, .searching, .busy => false,
+        .applicant => !pending,
+    };
+}
+
+pub fn exited(self: *Self) bool {
+    return self.thread == null or self.ctrl.getState() == .corpse;
+}
+
+pub fn observe(self: *Self, index: usize, snapshot: *Snapshot) VmError!void {
+    // Read the acknowledgement first. An old applicant state cannot
+    // finish a search that the worker has not acknowledged yet.
+    const pending = self.sig_ch.isPending();
+    const state = self.ctrl.getState();
+
+    if (state == .goner or state == .corpse) return VmError.CoreFailed;
+    if (pending) return snapshot.searching.set(index);
+
+    switch (state) {
+        .applicant => snapshot.applicants.set(index),
+        .searching => snapshot.searching.set(index),
+        .busy => snapshot.busy.set(index),
+        else => unreachable,
     }
+}
 
-    pub fn scatterStop(slot: *Slot) VmError!void {
-        if (slot.thread == null) {
-            return VmError.CoreFailed;
-        }
+test "an unacknowledged search counts as searching even before the worker changes state" {
+    var bell = DoorBell.init(std.testing.io);
+    var channel = SigChannel.init();
+    var worker = WorkerCtrl.init(&channel, &bell);
+    var slot: Self = .{ .ctrl = &worker, .sig_ch = &channel, .core = undefined };
+    worker.putState(.applicant);
+    try std.testing.expect(channel.putSignal(.search_sig));
+    try std.testing.expect(worker.receiveSig() == .search_sig);
 
-        _ = slot.sig_ch.putSignal(.stop_sig);
-    }
+    var snapshot: Snapshot = .{};
+    try slot.observe(0, &snapshot);
 
-    pub fn scatterEval(slot: *Slot) VmError!void {
-        if (slot.thread == null) {
-            return VmError.CoreFailed;
-        }
+    try std.testing.expect(snapshot.searching.isSet(0));
+    try std.testing.expect(!snapshot.applicants.isSet(0));
+}
 
-        _ = slot.sig_ch.putSignal(.eval_sig);
-    }
-
-    pub fn scatterExit(slot: *Slot) VmError!void {
-        if (slot.thread != null) {
-            _ = slot.sig_ch.putSignal(.kill_sig);
-        }
-    }
-
-    pub fn gatherStopped(slot: *Slot, state: *GatherState) VmError!void {
-        const pending = slot.sig_ch.isPending();
-
-        const stopped = switch (slot.ctrl.getState()) {
-            .goner, .corpse => return VmError.CoreFailed,
-            .newborn, .busy => false,
-            .applicant => !pending,
-        };
-
-        if (!stopped) state.all_done = false;
-    }
-
-    pub fn gatherEvalDone(slot: *Slot, state: *GatherState) VmError!void {
-        const pending = slot.sig_ch.isPending();
-
-        const done = switch (slot.ctrl.getState()) {
-            .goner, .corpse => return VmError.CoreFailed,
-            .busy => busy: {
-                state.any_busy = true;
-                break :busy false;
-            },
-            .applicant => !pending,
-            .newborn => unreachable,
-        };
-
-        if (!done) state.all_done = false;
-    }
-
-    pub fn rescatterIfIdle(slot: *Slot) VmError!void {
-        if (slot.sig_ch.isPending()) return;
-        if (slot.ctrl.getState() != .applicant) return;
-
-        _ = slot.sig_ch.putSignal(.eval_sig);
-    }
-
-    pub fn gatherExited(slot: *Slot, state: *GatherState) VmError!void {
-        if (slot.thread == null) return;
-
-        if (slot.ctrl.getState() != .corpse) state.all_done = false;
-    }
-};
+test "a slot without a thread rejects assignments" {
+    var slot: Self = .{ .ctrl = undefined, .sig_ch = undefined, .core = undefined };
+    try std.testing.expectError(error.CoreFailed, slot.assign());
+}

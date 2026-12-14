@@ -31,7 +31,7 @@ pub const WorkerState = @import("mt/worker_ctrl.zig").State;
 
 pub const GlobalCtx = @import("global_ctx.zig").GlobalCtx;
 const Multi = @import("mt/multi.zig").Multi;
-const Slot = @import("mt/slot.zig").Slot;
+const Slot = @import("mt/slot.zig");
 
 pub const Builtin = @import("builtin.zig");
 pub const Importer = @import("importer.zig");
@@ -95,7 +95,7 @@ pub fn deinit(self: *Self) void {
     switch (self.vmode) {
         .s => {},
         .m => |*m| {
-            std.debug.assert(!m.anyCoreThreadSpawned());
+            std.debug.assert(!m.hasCoreThreads());
 
             m.deinit(self.global_ctx, self.runtime.gpa);
         },
@@ -409,4 +409,169 @@ pub fn runProgram(self: *Self, program: AST.Program) !void {
 
 test {
     _ = @import("mt/signals.zig");
+    _ = @import("mt/multi.zig");
+    _ = @import("mt/search_policy.zig");
+}
+
+test "failed root publication returns OutOfMemory and joins all workers" {
+    const gpa = std.testing.allocator;
+    const source = "Add(Eraser(), 2) ~ 1;";
+    const tokens = try AST.Lexer.tokenize(gpa, source);
+    defer gpa.free(tokens);
+
+    var parser = try AST.Parser.init(tokens, gpa, gpa);
+    defer parser.deinit(gpa);
+    const program = try parser.parseProgram();
+
+    var failing = std.testing.FailingAllocator.init(gpa, .{});
+    var runtime = try Runtime.init(failing.allocator(), gpa, .{
+        .path = "test.in",
+        .contents = source,
+        .tokens = tokens,
+    });
+    defer runtime.deinit();
+
+    var profiler = Profiler.init(&runtime, null, null);
+    defer profiler.deinit();
+
+    var vm = try VM.init(&runtime, .{ .cores_num = 2, .heap_size = 64 }, &profiler);
+    defer vm.deinit();
+
+    failing.fail_index = failing.alloc_index;
+    try std.testing.expectError(error.OutOfMemory, vm.runProgram(program));
+
+    try std.testing.expect(failing.has_induced_failure);
+    try expectWorkersJoined(&vm);
+    try expectQueuesEmpty(&vm);
+}
+
+test "failed urgent publication aborts reduction and joins all workers" {
+    const Failure = struct {
+        fn pushUrgent(_: *anyopaque, _: Types.Equation) std.mem.Allocator.Error!void {
+            return error.OutOfMemory;
+        }
+    };
+
+    const gpa = std.testing.allocator;
+    const source = "Add(Eraser(), 2) ~ 1;";
+    const tokens = try AST.Lexer.tokenize(gpa, source);
+    defer gpa.free(tokens);
+
+    var parser = try AST.Parser.init(tokens, gpa, gpa);
+    defer parser.deinit(gpa);
+    const program = try parser.parseProgram();
+
+    var runtime = try Runtime.init(gpa, gpa, .{
+        .path = "test.in",
+        .contents = source,
+        .tokens = tokens,
+    });
+    defer runtime.deinit();
+
+    var profiler = Profiler.init(&runtime, null, null);
+    defer profiler.deinit();
+
+    var vm = try VM.init(&runtime, .{ .cores_num = 2, .heap_size = 64 }, &profiler);
+    defer vm.deinit();
+
+    // The first worker takes the root. Fail only the urgent result of Add.
+    const fetcher = &vm.vmode.m.slots[0].core.local_ctx.equation_fetcher;
+    var vtable = fetcher.vtable.*;
+    vtable.pushUrgent = Failure.pushUrgent;
+    fetcher.vtable = &vtable;
+
+    try std.testing.expectError(error.CoreFailed, vm.runProgram(program));
+    try expectWorkersJoined(&vm);
+    try expectQueuesEmpty(&vm);
+}
+
+test "success on the last scan resets the budget without another assignment" {
+    const DelayedFetcher = struct {
+        inner: Runtime.EquationFetcher,
+        scans: usize = 0,
+        taken: usize = 0,
+
+        fn fetch(ctx: *anyopaque) ?Types.Equation {
+            const self: *@This() = @ptrCast(@alignCast(ctx));
+            self.scans += 1;
+            if (self.scans % BuildConfig.max_empty_scans != 0) return null;
+            const eq = self.inner.fetch() orelse return null;
+            self.taken += 1;
+            return eq;
+        }
+
+        fn rejectPush(_: *anyopaque, _: Types.Equation) std.mem.Allocator.Error!void {
+            unreachable; // Erasing a number produces no further equations.
+        }
+    };
+
+    const gpa = std.testing.allocator;
+    var runtime = try Runtime.init(gpa, gpa, .{
+        .path = "test.in",
+        .contents = "",
+        .tokens = &.{},
+    });
+    defer runtime.deinit();
+
+    var profiler = Profiler.init(&runtime, null, null);
+    defer profiler.deinit();
+    var vm = try VM.init(&runtime, .{ .cores_num = 2, .heap_size = 64 }, &profiler);
+    defer vm.deinit();
+
+    const multi = &vm.vmode.m;
+    const slot = &multi.slots[1];
+    var probe = DelayedFetcher{ .inner = slot.core.local_ctx.equation_fetcher };
+    slot.core.local_ctx.equation_fetcher = .{
+        .ptr = &probe,
+        .vtable = &.{
+            .fetch = DelayedFetcher.fetch,
+            .push = DelayedFetcher.rejectPush,
+            .pushUrgent = DelayedFetcher.rejectPush,
+            .pushLazy = DelayedFetcher.rejectPush,
+        },
+    };
+
+    try multi.start();
+    defer multi.exit();
+
+    const eraser_id = Builtin.BuiltinNameMap.get("Eraser").?;
+
+    for (0..2) |_| {
+        const eraser = try vm.main_core.createAgent(eraser_id);
+        const number = try vm.main_core.createNumberAgent(.{ .integer = 1 });
+        try vm.global_ctx.pushEquationNormalized(.{ .lhs = eraser, .rhs = number });
+    }
+
+    // One assignment covers two successful budgets and one empty budget.
+    try slot.assign();
+    try waitForIdle(multi, slot);
+    try std.testing.expectEqual(2, probe.taken);
+    try std.testing.expectEqual(3 * BuildConfig.max_empty_scans, probe.scans);
+    try expectQueuesEmpty(&vm);
+
+    // With no new work, the next assignment consumes exactly one more budget.
+    try slot.assign();
+    try waitForIdle(multi, slot);
+    try std.testing.expectEqual(2, probe.taken);
+    try std.testing.expectEqual(4 * BuildConfig.max_empty_scans, probe.scans);
+    try expectQueuesEmpty(&vm);
+}
+
+fn waitForIdle(multi: *Multi, slot: *Slot) !void {
+    while (true) {
+        const heard = multi.bell.listen();
+        if (try slot.stopped()) return;
+        multi.bell.sleep(heard);
+    }
+}
+
+fn expectWorkersJoined(vm: *VM) !void {
+    try std.testing.expect(!vm.vmode.m.hasCoreThreads());
+    for (vm.vmode.m.slots) |slot| {
+        try std.testing.expectEqual(.corpse, slot.ctrl.getState());
+    }
+}
+
+fn expectQueuesEmpty(vm: *const VM) !void {
+    try std.testing.expect(vm.global_ctx.equation_fetcher.fetch() == null);
 }
