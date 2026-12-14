@@ -61,8 +61,8 @@ pub const Multi = struct {
             slot.deinit(global_ctx, gpa);
         };
 
-        for (slots) |*slot| {
-            try slot.init(available_core_id, runtime, bell, gpa, global_ctx);
+        for (slots, 0..) |*slot, index| {
+            try slot.init(available_core_id, index, runtime, bell, gpa, global_ctx);
             inited_cnt += 1;
 
             available_core_id += 1;

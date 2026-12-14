@@ -17,16 +17,29 @@ const Link = @import("link.zig");
 pub const GlobalCtx = struct {
     agent_heap: Memory.Heap(Agent),
     name_heap: Memory.Heap(Name),
-    equation_fetcher: EquationFetcher,
+    fetcher: union(enum) {
+        single: *SingleFetcher,
+        multi: *MultiFetcher,
+    },
 
-    /// Heaps and fetcher are shared between cores - multithread needs locked ones.
-    locked: bool,
+    /// Multithreaded cores share locked heaps.
+    multithreaded: bool,
 
     /// The VM core gets the heaps and fetcher directly, so only one such ctx may exist.
     vm_local_taken: bool = false,
 
-    const FetcherType = EquationFetcher.ThreeDequeEquationFetcher;
-    const LockedFetcherType = EquationFetcher.LockedEquationFetcher;
+    const SingleFetcher = EquationFetcher.ThreeDeque;
+    const MultiFetcher = switch (BuildConfig.fetcher) {
+        .locked => EquationFetcher.LockedThreeDeque,
+        .work_stealing => EquationFetcher.WorkStealingThreeDeque,
+    };
+
+    fn getVmFetcher(self: GlobalCtx) EquationFetcher {
+        return switch (self.fetcher) {
+            .single => |single| single.equationFetcher(),
+            .multi => |multi| multi.getVmUser(),
+        };
+    }
 
     fn HeapType(comptime T: type) type {
         switch (BuildConfig.heap) {
@@ -39,7 +52,7 @@ pub const GlobalCtx = struct {
         return Memory.LockedHeap(T);
     }
 
-    fn heapInit(
+    fn initHeap(
         comptime T: type,
         heap_size: usize,
         locked: bool,
@@ -64,7 +77,7 @@ pub const GlobalCtx = struct {
         return locked_heap.heap();
     }
 
-    fn heapDeinit(
+    fn deinitHeap(
         comptime T: type,
         heap: Memory.Heap(T),
         locked: bool,
@@ -83,40 +96,6 @@ pub const GlobalCtx = struct {
         gpa.destroy(basic_heap);
     }
 
-    fn equationFetcherInit(locked: bool, gpa: std.mem.Allocator) !EquationFetcher {
-        const three_deque_equation_fetcher = try gpa.create(FetcherType);
-        errdefer gpa.destroy(three_deque_equation_fetcher);
-
-        three_deque_equation_fetcher.* = .init(gpa);
-        errdefer three_deque_equation_fetcher.deinit();
-
-        if (!locked) {
-            return three_deque_equation_fetcher.equationFetcher();
-        }
-
-        const locked_fetcher = try gpa.create(LockedFetcherType);
-        locked_fetcher.* = LockedFetcherType.init(three_deque_equation_fetcher.equationFetcher());
-
-        return locked_fetcher.equationFetcher();
-    }
-
-    fn equationFetcherDeinit(
-        equation_fetcher: EquationFetcher,
-        locked: bool,
-        gpa: std.mem.Allocator,
-    ) void {
-        var inner = equation_fetcher;
-        if (locked) {
-            const locked_fetcher: *LockedFetcherType = @ptrCast(@alignCast(equation_fetcher.ptr));
-            inner = locked_fetcher.inner;
-            gpa.destroy(locked_fetcher);
-        }
-
-        const three_deque_equation_fetcher: *FetcherType = @ptrCast(@alignCast(inner.ptr));
-        three_deque_equation_fetcher.deinit();
-        gpa.destroy(three_deque_equation_fetcher);
-    }
-
     fn getHeapUser(comptime T: type, heap: Memory.Heap(T), locked: bool) Memory.Heap(T) {
         if (!locked) {
             return heap;
@@ -126,51 +105,72 @@ pub const GlobalCtx = struct {
         return locked_heap.getUser();
     }
 
-    fn getFetcherUser(fetcher: EquationFetcher, locked: bool) EquationFetcher {
-        if (!locked) {
-            return fetcher;
-        }
-
-        const locked_fetcher: *LockedFetcherType = @ptrCast(@alignCast(fetcher.ptr));
-        return locked_fetcher.getUser();
-    }
-
     pub fn init(runtime: *Runtime, config: Config) !GlobalCtx {
-        const locked = config.getMode() == .multiThread;
+        const multithreaded = config.getMode() == .multiThread;
 
-        const agent_heap = try heapInit(Agent, config.heap_size, locked, runtime.gpa);
-        errdefer heapDeinit(Agent, agent_heap, locked, runtime.gpa);
+        const agent_heap = try initHeap(
+            Agent,
+            config.heap_size,
+            multithreaded,
+            runtime.gpa,
+        );
+        errdefer deinitHeap(Agent, agent_heap, multithreaded, runtime.gpa);
 
-        const name_heap = try heapInit(Name, config.heap_size, locked, runtime.gpa);
-        errdefer heapDeinit(Name, name_heap, locked, runtime.gpa);
+        const name_heap = try initHeap(
+            Name,
+            config.heap_size,
+            multithreaded,
+            runtime.gpa,
+        );
+        errdefer deinitHeap(Name, name_heap, multithreaded, runtime.gpa);
 
-        const equation_fetcher = try equationFetcherInit(locked, runtime.gpa);
-        errdefer equationFetcherDeinit(equation_fetcher, locked, runtime.gpa);
-
-        return .{
+        var ctx = GlobalCtx{
             .agent_heap = agent_heap,
             .name_heap = name_heap,
-            .equation_fetcher = equation_fetcher,
-            .locked = locked,
+            .fetcher = undefined,
+            .multithreaded = multithreaded,
         };
+
+        if (multithreaded) {
+            const multi = try runtime.gpa.create(MultiFetcher);
+            errdefer runtime.gpa.destroy(multi);
+
+            try multi.init(runtime.gpa, config.cores_num);
+            ctx.fetcher = .{ .multi = multi };
+        } else {
+            const single = try runtime.gpa.create(SingleFetcher);
+            single.* = .init(runtime.gpa);
+            ctx.fetcher = .{ .single = single };
+        }
+
+        return ctx;
     }
 
     pub fn deinit(self: *GlobalCtx, gpa: std.mem.Allocator) void {
-        equationFetcherDeinit(self.equation_fetcher, self.locked, gpa);
-        heapDeinit(Name, self.name_heap, self.locked, gpa);
-        heapDeinit(Agent, self.agent_heap, self.locked, gpa);
+        switch (self.fetcher) {
+            .single => |single| {
+                single.deinit();
+                gpa.destroy(single);
+            },
+            .multi => |multi| {
+                multi.deinit(gpa);
+                gpa.destroy(multi);
+            },
+        }
+
+        deinitHeap(Name, self.name_heap, self.multithreaded, gpa);
+        deinitHeap(Agent, self.agent_heap, self.multithreaded, gpa);
     }
 
-    pub fn createLocal(self: GlobalCtx, gpa: std.mem.Allocator) Core.LocalCtx {
-        _ = gpa;
+    pub fn createLocalCtx(self: GlobalCtx, index: usize) Core.LocalCtx {
         return .{
-            .agent_heap = getHeapUser(Agent, self.agent_heap, self.locked),
-            .name_heap = getHeapUser(Name, self.name_heap, self.locked),
-            .equation_fetcher = getFetcherUser(self.equation_fetcher, self.locked),
+            .agent_heap = getHeapUser(Agent, self.agent_heap, self.multithreaded),
+            .name_heap = getHeapUser(Name, self.name_heap, self.multithreaded),
+            .equation_fetcher = self.fetcher.multi.getUser(index),
         };
     }
 
-    pub fn createVmLocal(self: *GlobalCtx) !Core.LocalCtx {
+    pub fn createVmLocalCtx(self: *GlobalCtx) !Core.LocalCtx {
         if (self.vm_local_taken) {
             return error.AccessDenied;
         }
@@ -179,11 +179,15 @@ pub const GlobalCtx = struct {
         return .{
             .agent_heap = self.agent_heap,
             .name_heap = self.name_heap,
-            .equation_fetcher = self.equation_fetcher,
+            .equation_fetcher = self.getVmFetcher(),
         };
     }
 
-    pub fn destroyLocal(self: GlobalCtx, local_ctx: Core.LocalCtx, gpa: std.mem.Allocator) void {
+    pub fn destroyLocalCtx(
+        self: GlobalCtx,
+        local_ctx: Core.LocalCtx,
+        gpa: std.mem.Allocator,
+    ) void {
         _ = self;
         _ = local_ctx;
         _ = gpa;
@@ -197,14 +201,45 @@ pub const GlobalCtx = struct {
     }
 
     pub fn pushEquation(self: GlobalCtx, eq: EquationUnnormalized) !void {
-        try Link.pushEquation(self.name_heap, self.equation_fetcher, eq);
+        try Link.pushEquation(self.name_heap, self.getVmFetcher(), eq);
     }
 
-    pub fn pushEquationNormalized(self: GlobalCtx, eq: Types.Equation) !void {
-        try self.equation_fetcher.push(eq);
+    pub fn pushNormalizedEquation(self: GlobalCtx, eq: Types.Equation) !void {
+        try self.getVmFetcher().push(eq);
     }
 
     pub fn pushUrgentEquation(self: GlobalCtx, eq: EquationUnnormalized) !void {
-        try Link.pushUrgentEquation(self.name_heap, self.equation_fetcher, eq);
+        try Link.pushUrgentEquation(self.name_heap, self.getVmFetcher(), eq);
     }
 };
+
+test "multithreaded fetch order follows the selected build option" {
+    const gpa = std.testing.allocator;
+    var runtime = try Runtime.init(gpa, gpa, .{
+        .path = "test.in",
+        .contents = "",
+        .tokens = &.{},
+    });
+    defer runtime.deinit();
+
+    var ctx = try GlobalCtx.init(&runtime, .{ .cores_num = 2, .heap_size = 64 });
+    defer ctx.deinit(gpa);
+
+    const worker = ctx.createLocalCtx(1).equation_fetcher;
+    var root: Agent = .{ .id = 0 };
+    var local: Agent = .{ .id = 1 };
+    try ctx.pushNormalizedEquation(.{ .lhs = &root, .rhs = &local });
+    try worker.push(.{ .lhs = &local, .rhs = &root });
+
+    switch (BuildConfig.fetcher) {
+        .locked => {
+            try std.testing.expectEqual(&root, worker.fetch().?.lhs);
+            try std.testing.expectEqual(&local, worker.fetch().?.lhs);
+        },
+        .work_stealing => {
+            try std.testing.expectEqual(&local, worker.fetch().?.lhs);
+            try std.testing.expectEqual(&root, worker.fetch().?.lhs);
+        },
+    }
+    try std.testing.expect(worker.fetch() == null);
+}

@@ -30,19 +30,20 @@ pub fn deinit(
 
     gpa.destroy(self.sig_ch);
     gpa.destroy(self.ctrl);
-    global_ctx.destroyLocal(self.core.local_ctx, gpa);
+    global_ctx.destroyLocalCtx(self.core.local_ctx, gpa);
 }
 
 pub fn init(
     self: *Self,
     raw_id: u32,
+    index: usize,
     runtime: *Runtime,
     bell: *DoorBell,
     gpa: std.mem.Allocator,
     global_ctx: GlobalCtx,
 ) !void {
-    const ctx = global_ctx.createLocal(gpa);
-    errdefer global_ctx.destroyLocal(ctx, gpa);
+    const ctx = global_ctx.createLocalCtx(index);
+    errdefer global_ctx.destroyLocalCtx(ctx, gpa);
 
     const ctrl = try gpa.create(WorkerCtrl);
     errdefer gpa.destroy(ctrl);
