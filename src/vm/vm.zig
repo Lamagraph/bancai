@@ -432,7 +432,7 @@ test "failed root publication returns OutOfMemory and joins all workers" {
     var profiler = Profiler.init(&runtime, null, null);
     defer profiler.deinit();
 
-    var vm = try VM.init(&runtime, .{ .cores_num = 2, .heap_size = 64 }, &profiler);
+    var vm = try VM.init(&runtime, GlobalCtx.testConfig(), &profiler);
     defer vm.deinit();
 
     failing.fail_index = failing.alloc_index;
@@ -469,7 +469,7 @@ test "failed urgent publication aborts reduction and joins all workers" {
     var profiler = Profiler.init(&runtime, null, null);
     defer profiler.deinit();
 
-    var vm = try VM.init(&runtime, .{ .cores_num = 2, .heap_size = 64 }, &profiler);
+    var vm = try VM.init(&runtime, GlobalCtx.testConfig(), &profiler);
     defer vm.deinit();
 
     // The first worker takes the root. Fail only the urgent result of Add.
@@ -513,7 +513,7 @@ test "success on the last scan resets the budget without another assignment" {
 
     var profiler = Profiler.init(&runtime, null, null);
     defer profiler.deinit();
-    var vm = try VM.init(&runtime, .{ .cores_num = 2, .heap_size = 64 }, &profiler);
+    var vm = try VM.init(&runtime, GlobalCtx.testConfig(), &profiler);
     defer vm.deinit();
 
     const multi = &vm.vmode.m;
