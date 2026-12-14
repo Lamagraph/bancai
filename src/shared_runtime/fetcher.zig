@@ -39,7 +39,7 @@ pub const WorkStealing = @import("fetcher/work_stealing.zig");
 
 /// One shared set of queues. Initialize in place because the lock borrows storage.
 pub const SharedThreeDeque = struct {
-    storage: ThreeDeque,
+    storage: ThreeDeque align(std.atomic.cache_line),
     locked: Locked,
 
     pub fn init(self: *SharedThreeDeque, gpa: std.mem.Allocator, _: usize) !void {
