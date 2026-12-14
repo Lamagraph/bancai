@@ -123,7 +123,7 @@ pub fn init(runtime: *Runtime, cfg: Config, profiler: *Profiler) !Self {
                 mode,
                 runtime,
                 null,
-                try global_ctx.createVmLocal(),
+                try global_ctx.createVmLocalCtx(),
                 profiler,
             );
         },
@@ -141,7 +141,7 @@ pub fn init(runtime: *Runtime, cfg: Config, profiler: *Profiler) !Self {
                 mode,
                 runtime,
                 Core.CoreCtrl{ .main = vmode.m.main_ctrl },
-                try global_ctx.createVmLocal(),
+                try global_ctx.createVmLocalCtx(),
                 null,
             );
         },
@@ -297,7 +297,7 @@ inline fn prepareActivePair(self: *Self, ap: AST.ActivePair) !?Profiler.Interact
 
     const normalized = Link.link(self.global_ctx.name_heap, eq.lhs, eq.rhs) orelse return null;
 
-    try self.global_ctx.pushEquationNormalized(normalized);
+    try self.global_ctx.pushNormalizedEquation(normalized);
 
     return .{
         .lhs = normalized.lhs.id,
@@ -539,7 +539,7 @@ test "success on the last scan resets the budget without another assignment" {
     for (0..2) |_| {
         const eraser = try vm.main_core.createAgent(eraser_id);
         const number = try vm.main_core.createNumberAgent(.{ .integer = 1 });
-        try vm.global_ctx.pushEquationNormalized(.{ .lhs = eraser, .rhs = number });
+        try vm.global_ctx.pushNormalizedEquation(.{ .lhs = eraser, .rhs = number });
     }
 
     // One assignment covers two successful budgets and one empty budget.
@@ -573,5 +573,8 @@ fn expectWorkersJoined(vm: *VM) !void {
 }
 
 fn expectQueuesEmpty(vm: *const VM) !void {
-    try std.testing.expect(vm.global_ctx.equation_fetcher.fetch() == null);
+    for (0..vm.vmode.m.slots.len) |index| {
+        const fetcher = vm.global_ctx.fetcher.multi.getUser(index);
+        try std.testing.expect(fetcher.fetch() == null);
+    }
 }

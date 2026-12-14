@@ -28,184 +28,154 @@ pub inline fn push(self: EquationFetcher, eq: Equation) Error!void {
 pub inline fn pushUrgent(self: EquationFetcher, eq: Equation) Error!void {
     return self.vtable.pushUrgent(self.ptr, eq);
 }
+
 pub inline fn pushLazy(self: EquationFetcher, eq: Equation) Error!void {
     return self.vtable.pushLazy(self.ptr, eq);
 }
 
-pub const LockedEquationFetcher = struct {
-    const Self = @This();
+pub const ThreeDeque = @import("fetcher/three_deque.zig");
+pub const Locked = @import("fetcher/locked.zig");
+pub const WorkStealing = @import("fetcher/work_stealing.zig");
 
-    inner: EquationFetcher,
-    mutex: std.atomic.Mutex = .unlocked,
+/// One shared set of queues. Initialize in place because the lock borrows storage.
+pub const LockedThreeDeque = struct {
+    storage: ThreeDeque,
+    locked: Locked,
 
-    const vtable: VTable = .{
-        .fetch = Self.fetch,
-        .push = Self.push,
-        .pushUrgent = Self.pushUrgent,
-        .pushLazy = Self.pushLazy,
-    };
-
-    pub fn init(inner: EquationFetcher) Self {
-        return .{ .inner = inner };
+    pub fn init(self: *LockedThreeDeque, gpa: std.mem.Allocator, _: usize) !void {
+        self.initLocal(gpa);
     }
 
-    pub fn equationFetcher(self: *Self) EquationFetcher {
-        return .{ .ptr = self, .vtable = &vtable };
+    fn initLocal(self: *LockedThreeDeque, gpa: std.mem.Allocator) void {
+        self.storage = .init(gpa);
+        self.locked = .init(self.storage.equationFetcher());
     }
 
-    pub fn getUser(self: *Self) EquationFetcher {
-        return self.equationFetcher();
+    pub fn deinit(self: *LockedThreeDeque, _: std.mem.Allocator) void {
+        self.storage.deinit();
     }
 
-    // std.atomic.Mutex is lock-free (tryLock/unlock only) - spin until we
-    // get it.
-    fn lock(self: *Self) void {
-        while (!self.mutex.tryLock()) std.atomic.spinLoopHint();
+    pub fn getUser(self: *LockedThreeDeque, _: usize) EquationFetcher {
+        return self.locked.equationFetcher();
     }
 
-    fn fetch(ctx: *anyopaque) ?Equation {
-        const self: *Self = @ptrCast(@alignCast(ctx));
-
-        self.lock();
-        defer self.mutex.unlock();
-
-        return self.inner.fetch();
-    }
-
-    fn push(ctx: *anyopaque, eq: Equation) Error!void {
-        const self: *Self = @ptrCast(@alignCast(ctx));
-
-        self.lock();
-        defer self.mutex.unlock();
-
-        return self.inner.push(eq);
-    }
-
-    fn pushUrgent(ctx: *anyopaque, eq: Equation) Error!void {
-        const self: *Self = @ptrCast(@alignCast(ctx));
-
-        self.lock();
-        defer self.mutex.unlock();
-
-        return self.inner.pushUrgent(eq);
-    }
-
-    fn pushLazy(ctx: *anyopaque, eq: Equation) Error!void {
-        const self: *Self = @ptrCast(@alignCast(ctx));
-
-        self.lock();
-        defer self.mutex.unlock();
-
-        return self.inner.pushLazy(eq);
+    pub fn getVmUser(self: *LockedThreeDeque) EquationFetcher {
+        return self.locked.equationFetcher();
     }
 };
 
-/// Works like a queue. Single-threaded only on its own - see
-/// LockedEquationFetcher for sharing one across cores.
-pub const ThreeDequeEquationFetcher = struct {
-    const Self = @This();
+/// One locked queue set per worker. Concurrent growth needs a thread-safe allocator.
+pub const WorkStealingThreeDeque = struct {
+    locals: []LockedThreeDeque,
+    fetchers: []EquationFetcher,
+    work_stealing: WorkStealing,
 
-    equation_deque: std.Deque(Equation),
-    urgent_deque: std.Deque(Equation),
-    lazy_deque: std.Deque(Equation),
-    gpa: std.mem.Allocator,
+    pub fn init(self: *WorkStealingThreeDeque, gpa: std.mem.Allocator, count: usize) !void {
+        const locals = try gpa.alloc(LockedThreeDeque, count);
+        errdefer gpa.free(locals);
 
-    const vtable: VTable = .{
-        .fetch = Self.fetch,
-        .push = Self.push,
-        .pushUrgent = Self.pushUrgent,
-        .pushLazy = Self.pushLazy,
-    };
+        const fetchers = try gpa.alloc(EquationFetcher, count);
+        errdefer gpa.free(fetchers);
 
-    pub fn equationFetcher(self: *Self) EquationFetcher {
-        return .{ .ptr = self, .vtable = &vtable };
-    }
+        for (locals, fetchers) |*local, *fetcher| {
+            local.initLocal(gpa);
+            fetcher.* = local.locked.equationFetcher();
+        }
+        errdefer for (locals) |*local| local.deinit(gpa);
 
-    pub fn fetch(ctx: *anyopaque) ?Equation {
-        const self: *Self = @ptrCast(@alignCast(ctx));
-
-        return self.urgent_deque.popFront() orelse self.equation_deque.popFront() orelse self.lazy_deque.popFront();
-    }
-
-    pub fn push(ctx: *anyopaque, eq: Equation) Error!void {
-        const self: *Self = @ptrCast(@alignCast(ctx));
-
-        try self.equation_deque.pushBack(self.gpa, eq);
-    }
-
-    pub fn pushUrgent(ctx: *anyopaque, eq: Equation) Error!void {
-        const self: *Self = @ptrCast(@alignCast(ctx));
-
-        try self.urgent_deque.pushBack(self.gpa, eq);
-    }
-
-    pub fn pushLazy(ctx: *anyopaque, eq: Equation) Error!void {
-        const self: *Self = @ptrCast(@alignCast(ctx));
-
-        try self.lazy_deque.pushBack(self.gpa, eq);
-    }
-
-    pub fn init(gpa: std.mem.Allocator) Self {
-        return .{
-            .equation_deque = .empty,
-            .urgent_deque = .empty,
-            .lazy_deque = .empty,
-            .gpa = gpa,
+        self.* = .{
+            .locals = locals,
+            .fetchers = fetchers,
+            .work_stealing = try .init(gpa, fetchers),
         };
     }
-    pub fn deinit(self: *Self) void {
-        self.equation_deque.deinit(self.gpa);
-        self.urgent_deque.deinit(self.gpa);
-        self.lazy_deque.deinit(self.gpa);
+
+    pub fn deinit(self: *WorkStealingThreeDeque, gpa: std.mem.Allocator) void {
+        self.work_stealing.deinit(gpa);
+        gpa.free(self.fetchers);
+
+        for (self.locals) |*local| local.deinit(gpa);
+
+        gpa.free(self.locals);
+    }
+
+    pub fn getUser(self: *WorkStealingThreeDeque, index: usize) EquationFetcher {
+        return self.work_stealing.getUser(index);
+    }
+
+    pub fn getVmUser(self: *WorkStealingThreeDeque) EquationFetcher {
+        return self.work_stealing.getVmUser();
     }
 };
 
-test "LockedEquationFetcher: wraps push/pushUrgent/fetch through to the inner fetcher" {
-    const gpa = std.testing.allocator;
+const Agent = Types.Agent;
 
-    var three_deque = ThreeDequeEquationFetcher.init(gpa);
-    defer three_deque.deinit();
+fn testStorageAllocation(gpa: std.mem.Allocator) !void {
+    var storage: WorkStealingThreeDeque = undefined;
+    try storage.init(gpa, 4);
+    defer storage.deinit(gpa);
 
-    var locked = LockedEquationFetcher.init(three_deque.equationFetcher());
-    const fetcher = locked.equationFetcher();
+    var agents: [2]Agent = undefined;
+    const eq = Types.Equation{ .lhs = &agents[0], .rhs = &agents[1] };
 
-    try std.testing.expect(fetcher.fetch() == null);
-
-    var lagent = Types.Agent{ .id = 1, .ports = @splat(undefined) };
-    var ragent = Types.Agent{ .id = 2, .ports = @splat(undefined) };
-    const eq = Equation{ .lhs = &lagent, .rhs = &ragent };
-
-    try fetcher.push(eq);
-    const fetched = fetcher.fetch() orelse return error.TestExpectedFetch;
-    try std.testing.expectEqual(eq.lhs, fetched.lhs);
-    try std.testing.expectEqual(eq.rhs, fetched.rhs);
-    try std.testing.expect(fetcher.fetch() == null);
-
-    // Urgent equations come back before normal ones.
-    try fetcher.push(eq);
-    try fetcher.pushUrgent(eq);
-    _ = fetcher.fetch() orelse return error.TestExpectedFetch;
-    _ = fetcher.fetch() orelse return error.TestExpectedFetch;
-    try std.testing.expect(fetcher.fetch() == null);
+    for (0..4) |index| {
+        const user = storage.getUser(index);
+        try user.push(eq);
+        try user.pushUrgent(eq);
+        try user.pushLazy(eq);
+    }
 }
 
-test "LockedEquationFetcher: getUser hands back a working copy of the fetcher" {
+test "work stealing releases partial allocations and populated queues" {
+    try std.testing.checkAllAllocationFailures(
+        std.testing.allocator,
+        testStorageAllocation,
+        .{},
+    );
+}
+
+test "workers grow independent local queues concurrently" {
+    const Writer = struct {
+        user: EquationFetcher,
+        agent: Agent = undefined,
+        result: std.mem.Allocator.Error!void = {},
+
+        fn run(self: *@This(), start: *std.Io.Event) void {
+            start.waitUncancelable(std.testing.io);
+            const eq = Types.Equation{ .lhs = &self.agent, .rhs = &self.agent };
+
+            for (0..256) |_| {
+                self.user.push(eq) catch |err| {
+                    self.result = err;
+                    return;
+                };
+            }
+        }
+    };
+
     const gpa = std.testing.allocator;
+    var storage: WorkStealingThreeDeque = undefined;
+    try storage.init(gpa, 2);
+    defer storage.deinit(gpa);
 
-    var three_deque = ThreeDequeEquationFetcher.init(gpa);
-    defer three_deque.deinit();
+    var first = Writer{ .user = storage.getUser(0) };
+    var second = Writer{ .user = storage.getUser(1) };
+    var start: std.Io.Event = .unset;
+    const thread = try std.Thread.spawn(.{}, Writer.run, .{ &second, &start });
+    start.set(std.testing.io);
+    first.run(&start);
+    thread.join();
+    try first.result;
+    try second.result;
 
-    var locked = LockedEquationFetcher.init(three_deque.equationFetcher());
+    const agents = [_]*Agent{ &first.agent, &second.agent };
 
-    const fetcher = locked.getUser();
-    try std.testing.expect(fetcher.fetch() == null);
+    for (storage.fetchers, agents) |queue, agent| {
+        for (0..256) |_| {
+            const eq = queue.fetch() orelse return error.MissingEquation;
+            try std.testing.expectEqual(agent, eq.lhs);
+        }
 
-    var lagent = Types.Agent{ .id = 1, .ports = @splat(undefined) };
-    var ragent = Types.Agent{ .id = 2, .ports = @splat(undefined) };
-    const eq = Equation{ .lhs = &lagent, .rhs = &ragent };
-
-    try fetcher.push(eq);
-    const fetched = fetcher.fetch() orelse return error.TestExpectedFetch;
-    try std.testing.expectEqual(eq.lhs, fetched.lhs);
-    try std.testing.expectEqual(eq.rhs, fetched.rhs);
+        try std.testing.expect(queue.fetch() == null);
+    }
 }

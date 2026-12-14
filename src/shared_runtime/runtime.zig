@@ -204,5 +204,9 @@ test {
     _ = .{
         Memory,
         Types,
+        EquationFetcher.ThreeDeque,
+        EquationFetcher.Locked,
+        EquationFetcher.WorkStealing,
+        @import("selection/selector.zig"),
     };
 }
