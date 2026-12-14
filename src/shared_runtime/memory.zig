@@ -5,6 +5,9 @@ const Types = @import("types.zig");
 pub const BasicHeap = @import("memory/basic.zig").BasicHeap;
 pub const LockedHeap = @import("memory/locked.zig").LockedHeap;
 pub const ObjPool = @import("memory/objpool.zig").ObjPool;
+const WorkStealing = @import("memory/work_stealing.zig");
+pub const WorkStealingHeap = WorkStealing.WorkStealingHeap;
+pub const WorkStealingOptions = WorkStealing.Options;
 
 pub const HeapKind = enum { basic, objpool };
 
@@ -52,7 +55,7 @@ pub fn Heap(comptime T: type) type {
         pub const VTable = struct {
             allocOne: *const fn (*anyopaque) Error!*T,
             freeOne: *const fn (*anyopaque, elem: *T) void,
-            getUsage: *const fn (*anyopaque) Usage,
+            getUsage: ?*const fn (*anyopaque) Usage,
             getAgentStructure: ?*const fn (*anyopaque, []AgentCount) u32,
         };
 
@@ -65,7 +68,9 @@ pub fn Heap(comptime T: type) type {
         }
 
         pub inline fn getUsage(self: Self) Usage {
-            return self.vtable.getUsage(self.ptr);
+            const usage = self.vtable.getUsage orelse
+                @panic("Memory usage is unavailable for this heap");
+            return usage(self.ptr);
         }
 
         /// Returns the number of different agents.
@@ -131,5 +136,8 @@ test "SharedHeap: the VM and all workers use the same heap" {
 }
 
 test {
-    _ = .{ BasicHeap, LockedHeap, ObjPool };
+    _ = .{ BasicHeap, LockedHeap, ObjPool, WorkStealingHeap };
+    _ = @import("memory/private.zig");
+    _ = @import("memory/global_pool.zig");
+    _ = @import("memory/locked_stealable.zig");
 }
