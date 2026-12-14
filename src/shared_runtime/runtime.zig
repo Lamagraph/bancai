@@ -6,7 +6,7 @@ const std = @import("std");
 
 pub const Types = @import("types.zig");
 pub const Memory = @import("memory.zig");
-pub const EquationFetcher = @import("equation_fetcher.zig");
+pub const EquationFetcher = @import("fetcher.zig");
 
 const Instruction = @import("compilation").Instruction;
 const VM = @import("vm");
@@ -207,6 +207,6 @@ test {
         EquationFetcher.ThreeDeque,
         EquationFetcher.Locked,
         EquationFetcher.WorkStealing,
-        @import("selection/selector.zig"),
+        @import("selection.zig"),
     };
 }

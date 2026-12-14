@@ -38,40 +38,40 @@ pub const Locked = @import("fetcher/locked.zig");
 pub const WorkStealing = @import("fetcher/work_stealing.zig");
 
 /// One shared set of queues. Initialize in place because the lock borrows storage.
-pub const LockedThreeDeque = struct {
+pub const SharedThreeDeque = struct {
     storage: ThreeDeque,
     locked: Locked,
 
-    pub fn init(self: *LockedThreeDeque, gpa: std.mem.Allocator, _: usize) !void {
+    pub fn init(self: *SharedThreeDeque, gpa: std.mem.Allocator, _: usize) !void {
         self.initLocal(gpa);
     }
 
-    fn initLocal(self: *LockedThreeDeque, gpa: std.mem.Allocator) void {
+    fn initLocal(self: *SharedThreeDeque, gpa: std.mem.Allocator) void {
         self.storage = .init(gpa);
         self.locked = .init(self.storage.equationFetcher());
     }
 
-    pub fn deinit(self: *LockedThreeDeque, _: std.mem.Allocator) void {
+    pub fn deinit(self: *SharedThreeDeque, _: std.mem.Allocator) void {
         self.storage.deinit();
     }
 
-    pub fn getUser(self: *LockedThreeDeque, _: usize) EquationFetcher {
+    pub fn getUser(self: *SharedThreeDeque, _: usize) EquationFetcher {
         return self.locked.equationFetcher();
     }
 
-    pub fn getVmUser(self: *LockedThreeDeque) EquationFetcher {
+    pub fn getVmUser(self: *SharedThreeDeque) EquationFetcher {
         return self.locked.equationFetcher();
     }
 };
 
 /// One locked queue set per worker. Concurrent growth needs a thread-safe allocator.
 pub const WorkStealingThreeDeque = struct {
-    locals: []LockedThreeDeque,
+    locals: []SharedThreeDeque,
     fetchers: []EquationFetcher,
     work_stealing: WorkStealing,
 
     pub fn init(self: *WorkStealingThreeDeque, gpa: std.mem.Allocator, count: usize) !void {
-        const locals = try gpa.alloc(LockedThreeDeque, count);
+        const locals = try gpa.alloc(SharedThreeDeque, count);
         errdefer gpa.free(locals);
 
         const fetchers = try gpa.alloc(EquationFetcher, count);

@@ -14,32 +14,65 @@ const Core = @import("core.zig");
 const Config = @import("config.zig").Config;
 const Link = @import("link.zig");
 
+const SingleFetcher = EquationFetcher.ThreeDeque;
+const MultiFetcher = switch (BuildConfig.fetcher) {
+    .shared => EquationFetcher.SharedThreeDeque,
+    .work_stealing => EquationFetcher.WorkStealingThreeDeque,
+};
+
+const FetcherStorage = union(enum) {
+    const Self = @This();
+
+    single: *SingleFetcher,
+    multi: *MultiFetcher,
+
+    fn init(gpa: std.mem.Allocator, config: Config) !Self {
+        if (config.getMode() == .singleThread) {
+            const single = try gpa.create(SingleFetcher);
+            single.* = .init(gpa);
+            return .{ .single = single };
+        }
+
+        const multi = try gpa.create(MultiFetcher);
+        errdefer gpa.destroy(multi);
+
+        try multi.init(gpa, config.cores_num);
+        return .{ .multi = multi };
+    }
+
+    fn deinit(self: Self, gpa: std.mem.Allocator) void {
+        switch (self) {
+            .single => |single| {
+                single.deinit();
+                gpa.destroy(single);
+            },
+            .multi => |multi| {
+                multi.deinit(gpa);
+                gpa.destroy(multi);
+            },
+        }
+    }
+
+    fn getVmUser(self: Self) EquationFetcher {
+        return switch (self) {
+            .single => |single| single.equationFetcher(),
+            .multi => |multi| multi.getVmUser(),
+        };
+    }
+};
+
 pub const GlobalCtx = struct {
+    fetcher_storage: FetcherStorage,
+
     agent_heap: Memory.Heap(Agent),
     name_heap: Memory.Heap(Name),
-    fetcher: union(enum) {
-        single: *SingleFetcher,
-        multi: *MultiFetcher,
-    },
+    equation_fetcher: EquationFetcher,
 
     /// Multithreaded cores share locked heaps.
     multithreaded: bool,
 
     /// The VM core gets the heaps and fetcher directly, so only one such ctx may exist.
     vm_local_taken: bool = false,
-
-    const SingleFetcher = EquationFetcher.ThreeDeque;
-    const MultiFetcher = switch (BuildConfig.fetcher) {
-        .locked => EquationFetcher.LockedThreeDeque,
-        .work_stealing => EquationFetcher.WorkStealingThreeDeque,
-    };
-
-    fn getVmFetcher(self: GlobalCtx) EquationFetcher {
-        return switch (self.fetcher) {
-            .single => |single| single.equationFetcher(),
-            .multi => |multi| multi.getVmUser(),
-        };
-    }
 
     fn HeapType(comptime T: type) type {
         switch (BuildConfig.heap) {
@@ -124,40 +157,19 @@ pub const GlobalCtx = struct {
         );
         errdefer deinitHeap(Name, name_heap, multithreaded, runtime.gpa);
 
-        var ctx = GlobalCtx{
+        const fetcher_storage = try FetcherStorage.init(runtime.gpa, config);
+
+        return .{
+            .fetcher_storage = fetcher_storage,
             .agent_heap = agent_heap,
             .name_heap = name_heap,
-            .fetcher = undefined,
+            .equation_fetcher = fetcher_storage.getVmUser(),
             .multithreaded = multithreaded,
         };
-
-        if (multithreaded) {
-            const multi = try runtime.gpa.create(MultiFetcher);
-            errdefer runtime.gpa.destroy(multi);
-
-            try multi.init(runtime.gpa, config.cores_num);
-            ctx.fetcher = .{ .multi = multi };
-        } else {
-            const single = try runtime.gpa.create(SingleFetcher);
-            single.* = .init(runtime.gpa);
-            ctx.fetcher = .{ .single = single };
-        }
-
-        return ctx;
     }
 
     pub fn deinit(self: *GlobalCtx, gpa: std.mem.Allocator) void {
-        switch (self.fetcher) {
-            .single => |single| {
-                single.deinit();
-                gpa.destroy(single);
-            },
-            .multi => |multi| {
-                multi.deinit(gpa);
-                gpa.destroy(multi);
-            },
-        }
-
+        self.fetcher_storage.deinit(gpa);
         deinitHeap(Name, self.name_heap, self.multithreaded, gpa);
         deinitHeap(Agent, self.agent_heap, self.multithreaded, gpa);
     }
@@ -166,7 +178,7 @@ pub const GlobalCtx = struct {
         return .{
             .agent_heap = getHeapUser(Agent, self.agent_heap, self.multithreaded),
             .name_heap = getHeapUser(Name, self.name_heap, self.multithreaded),
-            .equation_fetcher = self.fetcher.multi.getUser(index),
+            .equation_fetcher = self.fetcher_storage.multi.getUser(index),
         };
     }
 
@@ -179,7 +191,7 @@ pub const GlobalCtx = struct {
         return .{
             .agent_heap = self.agent_heap,
             .name_heap = self.name_heap,
-            .equation_fetcher = self.getVmFetcher(),
+            .equation_fetcher = self.equation_fetcher,
         };
     }
 
@@ -201,15 +213,15 @@ pub const GlobalCtx = struct {
     }
 
     pub fn pushEquation(self: GlobalCtx, eq: EquationUnnormalized) !void {
-        try Link.pushEquation(self.name_heap, self.getVmFetcher(), eq);
+        try Link.pushEquation(self.name_heap, self.equation_fetcher, eq);
     }
 
     pub fn pushNormalizedEquation(self: GlobalCtx, eq: Types.Equation) !void {
-        try self.getVmFetcher().push(eq);
+        try self.equation_fetcher.push(eq);
     }
 
     pub fn pushUrgentEquation(self: GlobalCtx, eq: EquationUnnormalized) !void {
-        try Link.pushUrgentEquation(self.name_heap, self.getVmFetcher(), eq);
+        try Link.pushUrgentEquation(self.name_heap, self.equation_fetcher, eq);
     }
 };
 
@@ -232,7 +244,7 @@ test "multithreaded fetch order follows the selected build option" {
     try worker.push(.{ .lhs = &local, .rhs = &root });
 
     switch (BuildConfig.fetcher) {
-        .locked => {
+        .shared => {
             try std.testing.expectEqual(&root, worker.fetch().?.lhs);
             try std.testing.expectEqual(&local, worker.fetch().?.lhs);
         },

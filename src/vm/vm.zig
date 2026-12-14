@@ -574,7 +574,7 @@ fn expectWorkersJoined(vm: *VM) !void {
 
 fn expectQueuesEmpty(vm: *const VM) !void {
     for (0..vm.vmode.m.slots.len) |index| {
-        const fetcher = vm.global_ctx.fetcher.multi.getUser(index);
+        const fetcher = vm.global_ctx.createLocalCtx(index).equation_fetcher;
         try std.testing.expect(fetcher.fetch() == null);
     }
 }

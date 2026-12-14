@@ -2,7 +2,7 @@
 const std = @import("std");
 const Types = @import("../types.zig");
 const Equation = Types.Equation;
-const EquationFetcher = @import("../equation_fetcher.zig");
+const EquationFetcher = @import("../fetcher.zig");
 const Error = std.mem.Allocator.Error;
 
 const Self = @This();
