@@ -7,6 +7,7 @@ const Memory = Runtime.Memory;
 const EquationFetcher = Runtime.EquationFetcher;
 const Types = Runtime.Types;
 const Agent = Types.Agent;
+const PtrOrNum = Types.PtrOrNum;
 const Name = Types.Name;
 const EquationUnnormalized = Types.EquationUnnormalized;
 
@@ -227,18 +228,20 @@ test "multithreaded fetch order follows the selected build option" {
 
     const worker = ctx.createLocalCtx(1).equation_fetcher;
     var root: Agent = .{ .id = 0 };
+    const root_ptr_or_num = PtrOrNum.fromPtr(&root);
     var local: Agent = .{ .id = 1 };
-    try ctx.pushNormalizedEquation(.{ .lhs = &root, .rhs = &local });
-    try worker.push(.{ .lhs = &local, .rhs = &root });
+    const local_ptr_or_num = PtrOrNum.fromPtr(&local);
+    try ctx.pushNormalizedEquation(.{ .lhs = root_ptr_or_num, .rhs = local_ptr_or_num });
+    try worker.push(.{ .lhs = local_ptr_or_num, .rhs = root_ptr_or_num });
 
     switch (BuildConfig.fetcher) {
         .locked => {
-            try std.testing.expectEqual(&root, worker.fetch().?.lhs);
-            try std.testing.expectEqual(&local, worker.fetch().?.lhs);
+            try std.testing.expectEqual(root_ptr_or_num, worker.fetch().?.lhs);
+            try std.testing.expectEqual(local_ptr_or_num, worker.fetch().?.lhs);
         },
         .work_stealing => {
-            try std.testing.expectEqual(&local, worker.fetch().?.lhs);
-            try std.testing.expectEqual(&root, worker.fetch().?.lhs);
+            try std.testing.expectEqual(local_ptr_or_num, worker.fetch().?.lhs);
+            try std.testing.expectEqual(root_ptr_or_num, worker.fetch().?.lhs);
         },
     }
     try std.testing.expect(worker.fetch() == null);

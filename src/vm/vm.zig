@@ -536,8 +536,8 @@ test "success on the last scan resets the budget without another assignment" {
 
     for (0..2) |_| {
         const eraser = try vm.main_core.createAgent(eraser_id);
-        const number = try vm.main_core.createNumberAgent(.{ .integer = 1 });
-        try vm.global_ctx.pushNormalizedEquation(.{ .lhs = eraser, .rhs = number });
+        const number = PtrOrNum.fromSpec(.{ .integer = 1 });
+        try vm.global_ctx.pushNormalizedEquation(.{ .lhs = PtrOrNum.fromPtr(eraser), .rhs = number });
     }
 
     // One assignment covers two successful budgets and one empty budget.

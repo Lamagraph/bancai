@@ -57,10 +57,7 @@ fn evalCondition(c: *Core, lagent: PtrOrNum, ragent: PtrOrNum, instructions: []C
                                 break :val .{ .agent = ptr_or_num.asPtr() };
                             }
                         },
-                        .name => {
-                            std.debug.print("No value on name\n", .{});
-                            return EvaluationError.EmptyName;
-                        },
+                        .name => return EvaluationError.EmptyName,
                     }
                 };
             },

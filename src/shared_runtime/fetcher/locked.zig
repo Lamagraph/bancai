@@ -68,7 +68,10 @@ test "a worker can publish again after an allocation failure" {
     var locked = Self.init(queues.equationFetcher());
     const worker = locked.equationFetcher();
     var agents: [2]Types.Agent = undefined;
-    const eq = Equation{ .lhs = &agents[0], .rhs = &agents[1] };
+    const eq = Types.Equation{
+        .lhs = Types.PtrOrNum.fromPtr(&agents[0]),
+        .rhs = Types.PtrOrNum.fromPtr(&agents[1]),
+    };
 
     allocator.fail_index = 0;
     try std.testing.expectError(error.OutOfMemory, worker.push(eq));
@@ -88,7 +91,10 @@ test "failed urgent and lazy pushes leave existing work intact" {
     var locked = Self.init(queues.equationFetcher());
     const worker = locked.equationFetcher();
     var agents: [2]Types.Agent = undefined;
-    const eq = Equation{ .lhs = &agents[0], .rhs = &agents[1] };
+    const eq = Types.Equation{
+        .lhs = Types.PtrOrNum.fromPtr(&agents[0]),
+        .rhs = Types.PtrOrNum.fromPtr(&agents[1]),
+    };
 
     try worker.push(eq);
     allocator.fail_index = allocator.alloc_index;

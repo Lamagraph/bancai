@@ -109,6 +109,7 @@ pub const WorkStealingThreeDeque = struct {
 };
 
 const Agent = Types.Agent;
+const PtrOrNum = Types.PtrOrNum;
 
 fn testStorageAllocation(gpa: std.mem.Allocator) !void {
     var storage: WorkStealingThreeDeque = undefined;
@@ -116,7 +117,10 @@ fn testStorageAllocation(gpa: std.mem.Allocator) !void {
     defer storage.deinit(gpa);
 
     var agents: [2]Agent = undefined;
-    const eq = Types.Equation{ .lhs = &agents[0], .rhs = &agents[1] };
+    const eq = Types.Equation{
+        .lhs = PtrOrNum.fromPtr(&agents[0]),
+        .rhs = PtrOrNum.fromPtr(&agents[1]),
+    };
 
     for (0..4) |index| {
         const user = storage.getUser(index);
@@ -142,7 +146,10 @@ test "workers grow independent local queues concurrently" {
 
         fn run(self: *@This(), start: *std.Io.Event) void {
             start.waitUncancelable(std.testing.io);
-            const eq = Types.Equation{ .lhs = &self.agent, .rhs = &self.agent };
+            const eq = Types.Equation{
+                .lhs = PtrOrNum.fromPtr(&self.agent),
+                .rhs = PtrOrNum.fromPtr(&self.agent),
+            };
 
             for (0..256) |_| {
                 self.user.push(eq) catch |err| {
@@ -173,7 +180,7 @@ test "workers grow independent local queues concurrently" {
     for (storage.fetchers, agents) |queue, agent| {
         for (0..256) |_| {
             const eq = queue.fetch() orelse return error.MissingEquation;
-            try std.testing.expectEqual(agent, eq.lhs);
+            try std.testing.expectEqual(agent, eq.lhs.asPtr());
         }
 
         try std.testing.expect(queue.fetch() == null);
