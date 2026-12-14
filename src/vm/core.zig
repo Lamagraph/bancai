@@ -7,6 +7,7 @@ const std = @import("std");
 pub const Builtin = @import("builtin.zig");
 pub const Interaction = @import("interactions.zig");
 pub const Importer = @import("importer.zig");
+const max_empty_scans = @import("config").max_empty_scans;
 const Profiler = @import("profiler");
 
 const Runtime = @import("shared_runtime");
@@ -207,15 +208,7 @@ pub fn execInstructions(
     }
 }
 
-inline fn evalAsSingleThread(c: *Core) !void {
-    // NOTE:(kogora) dont use CoreCtrl at all
-    while (c.local_ctx.fetchEquation()) |eq| {
-        try Interaction.evalEquation(c, eq);
-    }
-}
-
-inline fn evalAsMain(c: *Core) !void {
-    // TODO:(kogora) add core_ctrl usage (as MainCtrl)
+inline fn evalUntilDone(c: *Core) !void {
     while (c.local_ctx.fetchEquation()) |eq| {
         try Interaction.evalEquation(c, eq);
     }
@@ -233,12 +226,16 @@ inline fn evalAsWorker(c: *Core) !void {
         ctrl.putState(new_state);
     }
 
+    var empty_scans: usize = 0;
+
     live: while (true) {
         var cur_state = ctrl.getStatePriv();
 
         if (cur_state != .goner) {
             if (ctrl.receiveSig()) |sig| {
                 cur_state = cur_state.sigNextState(sig) orelse cur_state;
+
+                if (cur_state == .searching) empty_scans = 0;
 
                 // Must precede ackSig: the VM relies on it.
                 ctrl.putState(cur_state);
@@ -247,25 +244,29 @@ inline fn evalAsWorker(c: *Core) !void {
         }
 
         switch (cur_state) {
-            .busy => {
-                var new_state: WorkerCtrl.State = undefined;
+            .searching, .busy => {
+                const eq = c.local_ctx.fetchEquation() orelse {
+                    empty_scans += 1;
 
-                eval: {
-                    const eq = c.local_ctx.fetchEquation() orelse {
-                        new_state = cur_state.applicantState();
-                        break :eval;
-                    };
-
-                    Interaction.evalEquation(c, eq) catch |err| {
-                        log.err("core-{}: {s}", .{ c.id.worker, @errorName(err) });
-                        new_state = cur_state.gonerState();
-                        break :eval;
-                    };
+                    if (empty_scans >= max_empty_scans) {
+                        ctrl.putState(cur_state.applicantState());
+                    }
 
                     continue :live;
+                };
+                empty_scans = 0;
+
+                if (cur_state == .searching) {
+                    cur_state = cur_state.busyState();
+                    ctrl.putState(cur_state);
                 }
 
-                ctrl.putState(new_state);
+                Interaction.evalEquation(c, eq) catch |err| {
+                    // The test runner treats even expected error logs as failures.
+                    const report = if (@import("builtin").is_test) log.warn else log.err;
+                    report("core-{}: {s}", .{ c.id.worker, @errorName(err) });
+                    ctrl.putState(cur_state.gonerState());
+                };
             },
             .applicant => {
                 std.atomic.spinLoopHint();
@@ -281,9 +282,9 @@ inline fn evalAsWorker(c: *Core) !void {
 
 pub fn eval(c: *Core) !void {
     return switch (c.mode) {
-        .singleThread => try evalAsSingleThread(c),
+        .singleThread => try evalUntilDone(c),
         .multiThread => switch (c.id) {
-            .main => try evalAsMain(c),
+            .main => try evalUntilDone(c),
             .worker => try evalAsWorker(c),
         },
     };

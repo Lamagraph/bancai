@@ -1,0 +1,9 @@
+// The guard depends on a sibling pair. Exercise both branches in successive rounds.
+Check(x, out) >< Go()
+| x == 2 => out ~ x
+| otherwise => Add(out, 10) ~ x;
+
+(Check(x, a), Add(x, 1)) ~ (Go(), 1);
+a;
+(Check(y, b), Add(y, 2)) ~ (Go(), 1);
+b;

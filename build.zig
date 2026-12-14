@@ -39,6 +39,32 @@ pub fn setupGoldenTesting(b: *std.Build, target: std.Build.ResolvedTarget, optim
     return .{ golden_testing_run_cmd, b.addRunArtifact(golden_testing_tests) };
 }
 
+fn addMultithreadingOptions(
+    b: *std.Build,
+    options: *std.Build.Step.Options,
+    optimize: std.builtin.OptimizeMode,
+) void {
+    const max_empty_scans = b.option(
+        usize,
+        "max-empty-scans",
+        "Consecutive empty scans before a worker goes idle (default: 3)",
+    ) orelse 3;
+
+    if (max_empty_scans == 0) {
+        std.log.err("-Dmax-empty-scans must be greater than zero", .{});
+        b.invalid_user_input = true;
+    }
+
+    options.addOption(usize, "max_empty_scans", max_empty_scans);
+
+    const check_name_arrivals = b.option(
+        bool,
+        "check-name-arrivals",
+        "Assert that every name is visited at most twice",
+    ) orelse (optimize == .debug);
+    options.addOption(bool, "check_name_arrivals", check_name_arrivals);
+}
+
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
@@ -147,8 +173,7 @@ pub fn build(b: *std.Build) void {
     const heap_kind = b.option(HeapKind, "heap", "Which heap implementation to use") orelse .objpool;
     options.addOption(HeapKind, "heap", heap_kind);
 
-    const check_name_arrivals = b.option(bool, "check-name-arrivals", "Assert that every name is visited at most twice") orelse (optimize == .debug);
-    options.addOption(bool, "check_name_arrivals", check_name_arrivals);
+    addMultithreadingOptions(b, options, optimize);
 
     const mod_options = options.createModule();
 

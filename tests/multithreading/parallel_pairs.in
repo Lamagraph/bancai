@@ -1,0 +1,4 @@
+// One tuple reduction produces two independent pairs. Both results must be ready.
+(Add(left, 1), Add(right, 2)) ~ (1, 2);
+left;
+right;

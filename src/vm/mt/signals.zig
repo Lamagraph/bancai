@@ -6,10 +6,10 @@ pub const SigBits = u32;
 pub const Sig = enum(u8) {
     kill_sig = 0,
     stop_sig = 1,
-    eval_sig = 2,
+    search_sig = 2,
 
-    /// In conflict: kill_sig > stop_sig > eval_sig.
-    const by_priority = [_]Sig{ .kill_sig, .stop_sig, .eval_sig };
+    /// In conflict: kill_sig > stop_sig > search_sig.
+    const by_priority = [_]Sig{ .kill_sig, .stop_sig, .search_sig };
 
     inline fn mask(sig: Sig) SigBits {
         return @as(SigBits, 1) << @intCast(@backingInt(sig));
@@ -75,20 +75,20 @@ test "SigChannel: empty channel" {
 
 test "SigChannel: put twice is reported" {
     var ch = SigChannel.init();
-    try std.testing.expect(ch.putSignal(.eval_sig));
-    try std.testing.expect(!ch.putSignal(.eval_sig));
+    try std.testing.expect(ch.putSignal(.search_sig));
+    try std.testing.expect(!ch.putSignal(.search_sig));
     try std.testing.expect(ch.isPending());
-    try std.testing.expectEqual(@as(?Sig, .eval_sig), testTakeSignal(&ch));
+    try std.testing.expectEqual(@as(?Sig, .search_sig), testTakeSignal(&ch));
     try std.testing.expect(!ch.isPending());
 }
 
-test "SigChannel: kill_sig > stop_sig > eval_sig" {
+test "SigChannel: kill_sig > stop_sig > search_sig" {
     var ch = SigChannel.init();
-    _ = ch.putSignal(.eval_sig);
+    _ = ch.putSignal(.search_sig);
     _ = ch.putSignal(.stop_sig);
     try std.testing.expectEqual(@as(?Sig, .stop_sig), testTakeSignal(&ch));
 
-    _ = ch.putSignal(.eval_sig);
+    _ = ch.putSignal(.search_sig);
     _ = ch.putSignal(.kill_sig);
     _ = ch.putSignal(.stop_sig);
     try std.testing.expectEqual(@as(?Sig, .kill_sig), testTakeSignal(&ch));
@@ -97,7 +97,7 @@ test "SigChannel: kill_sig > stop_sig > eval_sig" {
 
 test "SigChannel: ack keeps signals put after the peek" {
     var ch = SigChannel.init();
-    _ = ch.putSignal(.eval_sig);
+    _ = ch.putSignal(.search_sig);
 
     const pending = ch.peekSignals().?;
     _ = ch.putSignal(.kill_sig);
