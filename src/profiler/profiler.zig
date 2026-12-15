@@ -4,6 +4,7 @@ const Self = @This();
 
 const std = @import("std");
 
+pub const StatementMetrics = @import("statement_metrics.zig");
 pub const Printing = @import("printing.zig");
 const Exporter = @import("exporter.zig");
 
@@ -20,8 +21,11 @@ const Agent = Types.Agent;
 const Name = Types.Name;
 const AgentCount = Memory.AgentCount;
 
-pub const profile_memory = Config.heap == .basic and Config.debug_printing.benchmark and Config.debug_printing.print_memory_usage;
-pub const any_analysis = Config.debug_printing.benchmark or Config.debug_printing.print_memory_usage;
+pub const profile_memory = Config.heap == .basic and
+    Config.debug_printing.benchmark and
+    Config.debug_printing.print_memory_usage;
+pub const any_analysis = Config.debug_printing.benchmark or
+    Config.debug_printing.print_memory_usage;
 
 interaction_count: u64,
 profiling_window: ?u64,
@@ -34,6 +38,10 @@ timer: Timer,
 exporter: ?Exporter,
 
 runtime: *const Runtime,
+program_start_ns: if (Config.stats.timers) u64 else void = undefined,
+statement_metrics: if (Metrics.enabled) StatementMetrics else struct {} = .{},
+totals: if (Metrics.enabled) StatementMetrics.Totals else struct {} = .{},
+quiet: if (Metrics.enabled) bool else void,
 
 pub const Interaction = struct {
     lhs: Agent.Id,
@@ -236,6 +244,72 @@ pub fn collectAgentStructure(self: *Self, agent_heap: Heap(Agent)) std.mem.Alloc
     try invocations.append(self.runtime.gpa, data);
 }
 
+pub fn prepareStatementMetrics(self: *Self, count: usize) !void {
+    if (!Metrics.enabled) {
+        return;
+    }
+
+    const workers = try self.runtime.gpa.realloc(
+        self.statement_metrics.workers,
+        count,
+    );
+    self.statement_metrics = .{ .workers = workers };
+}
+
+fn recordStatementMetrics(self: *Self) void {
+    const totals = self.statement_metrics.totals();
+
+    // Reporting is best-effort. A closed stderr must not abort the program.
+    if (!self.quiet) {
+        const pair = self.current_statement.interaction;
+        const header: Printing.StatementHeader = .{
+            .index = self.totals.statements,
+            .lhs = self.runtime.getAgentName(pair.lhs).?,
+            .rhs = self.runtime.getAgentName(pair.rhs).?,
+        };
+
+        Printing.printStatement(
+            self.runtime.io,
+            header,
+            self.statement_metrics,
+            totals,
+        ) catch {};
+    }
+
+    self.totals.add(totals);
+}
+
+pub fn startProgram(self: *Self) void {
+    if (Metrics.enabled) {
+        self.totals = .{};
+    }
+
+    if (Config.stats.timers) {
+        self.program_start_ns = Timer.now(self.runtime.io);
+    }
+}
+
+pub fn endProgram(self: *Self) void {
+    if (!Metrics.enabled) {
+        return;
+    }
+
+    const program_ns = if (Config.stats.timers)
+        Timer.now(self.runtime.io) - self.program_start_ns
+    else
+        null;
+
+    if (!self.quiet) {
+        const multi = self.statement_metrics.workers.len > 1;
+        Printing.printProgram(
+            self.runtime.io,
+            self.totals,
+            multi,
+            program_ns,
+        ) catch {};
+    }
+}
+
 pub fn startInteraction(self: *Self, interaction: Interaction) void {
     self.current_statement = .{
         .interaction = interaction,
@@ -365,15 +439,19 @@ pub fn init(runtime: *const Runtime, profiling_window: ?u64, export_path: ?[]con
         .current_statement = undefined,
         .runtime = runtime,
         .timer = .init(runtime.io),
+        .quiet = if (Metrics.enabled) false else {},
     };
 }
 
 pub fn deinit(self: *Self) void {
-    _ = self;
+    if (Metrics.enabled) {
+        self.runtime.gpa.free(self.statement_metrics.workers);
+    }
 }
 
 test {
     _ = .{
         Printing,
+        StatementMetrics,
     };
 }

@@ -1,4 +1,4 @@
-//! This module encapsulates prints to stdout and whatever.
+//! Print program output to stdout and profiling reports to stderr.
 const std = @import("std");
 
 const Runtime = @import("shared_runtime");
@@ -11,6 +11,10 @@ const Name = Types.Name;
 const Equation = Types.Equation;
 
 const Config = @import("config");
+const StatementMetrics = @import("statement_metrics.zig");
+const Totals = StatementMetrics.Totals;
+const WorkerTables = @import("worker_tables.zig");
+const Writer = std.Io.Writer;
 
 pub const BufferedStringStream = struct {
     buffer: []u8,
@@ -186,8 +190,174 @@ pub fn tryPrint(runtime: *const Runtime, gpa: std.mem.Allocator, val: Value) !vo
     try writer.interface.print("{s}\n", .{string});
 }
 
+pub fn printProgram(
+    io: std.Io,
+    totals: Totals,
+    multi: bool,
+    program_ns: ?u64,
+) !void {
+    var buffer: [512]u8 = undefined;
+    var stderr = std.Io.File.stderr().writerStreaming(io, &buffer);
+    const writer = &stderr.interface;
+
+    try writer.writeAll("Program\n");
+    try printMetric(writer, "Statements", "{}", .{totals.statements});
+
+    if (program_ns) |ns| {
+        try printDuration(writer, "Program time", ns);
+    }
+
+    try printTotals(writer, totals, multi, null);
+    try writer.flush();
+}
+
+pub const StatementHeader = struct {
+    index: u32,
+    lhs: []const u8,
+    rhs: []const u8,
+};
+
+pub fn printStatement(
+    io: std.Io,
+    header: StatementHeader,
+    metrics: StatementMetrics,
+    totals: Totals,
+) !void {
+    const multi = metrics.workers.len > 1;
+    var buffer: [4096]u8 = undefined;
+    var stderr = std.Io.File.stderr().writerStreaming(io, &buffer);
+    const writer = &stderr.interface;
+
+    try writer.print("Statement {} ({s} ~ {s})\n", .{
+        header.index,
+        header.lhs,
+        header.rhs,
+    });
+
+    const assignments = if (multi) metrics.vm.assignments else null;
+    try printTotals(writer, totals, multi, assignments);
+    try WorkerTables.print(writer, metrics.workers, totals.interactions);
+    try writer.writeByte('\n');
+    try writer.flush();
+}
+
+fn printMetric(
+    writer: *Writer,
+    comptime label: []const u8,
+    comptime fmt: []const u8,
+    args: anytype,
+) !void {
+    try writer.print("  {s:<15}" ++ fmt ++ "\n", .{label ++ ":"} ++ args);
+}
+
+fn printDuration(writer: *Writer, comptime label: []const u8, ns: u64) !void {
+    try printMetric(writer, label, "{}.{d:0>3} us", .{
+        ns / std.time.ns_per_us,
+        ns % std.time.ns_per_us,
+    });
+}
+
+fn ratio(numerator: u64, denominator: u128) f64 {
+    const part: f64 = @floatFromInt(numerator);
+    const total: f64 = @floatFromInt(denominator);
+    return part / total;
+}
+
+fn printTotals(
+    writer: *Writer,
+    totals: Totals,
+    multi: bool,
+    assignments: ?u64,
+) !void {
+    try printDuration(writer, "Elapsed", totals.elapsed_ns);
+
+    if (Config.stats.counters) {
+        try printMetric(writer, "Interactions", "{}", .{totals.interactions});
+
+        if (totals.elapsed_ns > 0) {
+            const rate = ratio(totals.interactions, totals.elapsed_ns) * 1e9;
+            try printMetric(writer, "Throughput", "{d:.1} interactions/s", .{rate});
+        }
+
+        if (assignments) |count| {
+            try printMetric(writer, "Assignments", "{}", .{count});
+        }
+
+        const total_pops = @as(u128, totals.empty_pops) + totals.successful_pops;
+
+        if (total_pops > 0) {
+            const empty_pct = ratio(totals.empty_pops, total_pops) * 100;
+            try printMetric(writer, "Empty pops", "{d:.2}%", .{empty_pct});
+        }
+    }
+
+    if (Config.stats.timers and multi and totals.elapsed_ns > 0) {
+        const average_busy = ratio(totals.busy_ns, totals.elapsed_ns);
+        try printMetric(writer, "Average busy", "{d:.2}", .{average_busy});
+    }
+}
+
+test "statement summary aligns values and includes units" {
+    if (!Config.stats.counters or !Config.stats.timers) return;
+
+    const totals: Totals = .{
+        .elapsed_ns = 164707,
+        .interactions = 49,
+        .empty_pops = 37,
+        .successful_pops = 49,
+        .busy_ns = 185579,
+    };
+    var buffer: [256]u8 = undefined;
+    var writer = Writer.fixed(&buffer);
+
+    try printTotals(&writer, totals, true, 12);
+
+    const expected =
+        \\  Elapsed:       164.707 us
+        \\  Interactions:  49
+        \\  Throughput:    297498.0 interactions/s
+        \\  Assignments:   12
+        \\  Empty pops:    43.02%
+        \\  Average busy:  1.13
+        \\
+    ;
+    try std.testing.expectEqualStrings(expected, writer.buffered());
+}
+
+test "empty pop percentage handles two full counters" {
+    if (!Config.stats.counters) return;
+
+    const totals: Totals = .{
+        .empty_pops = std.math.maxInt(u64),
+        .successful_pops = std.math.maxInt(u64),
+    };
+    var buffer: [256]u8 = undefined;
+    var writer = Writer.fixed(&buffer);
+
+    try printTotals(&writer, totals, false, null);
+    try std.testing.expect(std.mem.endsWith(
+        u8,
+        writer.buffered(),
+        "  Empty pops:    50.00%\n",
+    ));
+}
+
+test "empty summary omits undefined rates" {
+    var buffer: [256]u8 = undefined;
+    var writer = Writer.fixed(&buffer);
+
+    try printTotals(&writer, .{}, true, null);
+
+    const counts = if (Config.stats.counters) "  Interactions:  0\n" else "";
+    try std.testing.expectEqualStrings(
+        "  Elapsed:       0.000 us\n" ++ counts,
+        writer.buffered(),
+    );
+}
+
 test {
     _ = .{
         Lines,
+        WorkerTables,
     };
 }
