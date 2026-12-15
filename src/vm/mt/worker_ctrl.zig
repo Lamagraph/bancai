@@ -1,6 +1,7 @@
 //! Worker core state and signal channel, shared with the VM.
 const std = @import("std");
 
+const Runtime = @import("shared_runtime");
 const DoorBell = @import("door_bell.zig").DoorBell;
 const Sig = @import("signals.zig").Sig;
 const SigChannel = @import("signals.zig").SigChannel;
@@ -9,7 +10,13 @@ const Self = @This();
 
 const AtomicState = std.atomic.Value(State);
 
-raw_state: AtomicState,
+// Avoid false sharing between controllers when profiling short statements.
+const alignment = if (Runtime.Metrics.enabled)
+    std.atomic.cache_line
+else
+    @alignOf(AtomicState);
+
+raw_state: AtomicState align(alignment),
 sig_ch: *SigChannel,
 bell: *DoorBell,
 pending: ?SigChannel.Pending = null,

@@ -4,6 +4,7 @@
 //! Replaces ugly(?) global variables.
 const std = @import("std");
 
+pub const Metrics = @import("metrics.zig");
 pub const Types = @import("types.zig");
 pub const Memory = @import("memory.zig");
 pub const EquationFetcher = @import("fetcher.zig");

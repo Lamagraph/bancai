@@ -12,6 +12,12 @@ fetchers: []const EquationFetcher,
 users: []User,
 
 const User = struct {
+    const alignment = if (@import("config").stats.counters)
+        std.atomic.cache_line
+    else
+        1;
+
+    stats: EquationFetcher.Stats align(alignment) = .{},
     index: usize,
     fetchers: []const EquationFetcher,
     selector: Selection.Selector(EquationFetcher),
@@ -25,7 +31,19 @@ const User = struct {
 
     fn fetch(ctx: *anyopaque) ?Equation {
         const self: *User = @ptrCast(@alignCast(ctx));
-        return self.fetchers[self.index].fetch() orelse self.steal();
+
+        if (self.fetchers[self.index].fetch()) |eq| {
+            self.stats.successful_pops.increment();
+            return eq;
+        }
+
+        if (self.steal()) |eq| {
+            self.stats.successful_pops.increment();
+            return eq;
+        }
+
+        self.stats.empty_pops.increment();
+        return null;
     }
 
     fn steal(self: *User) ?Equation {
@@ -38,21 +56,26 @@ const User = struct {
         return null;
     }
 
-    fn local(ctx: *anyopaque) EquationFetcher {
+    fn publish(
+        ctx: *anyopaque,
+        eq: Equation,
+        comptime enqueue: anytype,
+    ) Error!void {
         const self: *User = @ptrCast(@alignCast(ctx));
-        return self.fetchers[self.index];
+        try enqueue(self.fetchers[self.index], eq);
+        self.stats.pushes.increment();
     }
 
     fn push(ctx: *anyopaque, eq: Equation) Error!void {
-        try local(ctx).push(eq);
+        try publish(ctx, eq, EquationFetcher.push);
     }
 
     fn pushUrgent(ctx: *anyopaque, eq: Equation) Error!void {
-        try local(ctx).pushUrgent(eq);
+        try publish(ctx, eq, EquationFetcher.pushUrgent);
     }
 
     fn pushLazy(ctx: *anyopaque, eq: Equation) Error!void {
-        try local(ctx).pushLazy(eq);
+        try publish(ctx, eq, EquationFetcher.pushLazy);
     }
 };
 
@@ -82,6 +105,10 @@ pub fn deinit(self: *Self, gpa: std.mem.Allocator) void {
 /// Copies borrow the same cursor. Use one worker thread per index.
 pub fn getUser(self: *Self, index: usize) EquationFetcher {
     return .{ .ptr = &self.users[index], .vtable = &User.vtable };
+}
+
+pub fn getUserStats(self: *Self, index: usize) EquationFetcher.Stats {
+    return self.users[index].stats;
 }
 
 /// Borrows slot zero without accessing its worker's cursor.

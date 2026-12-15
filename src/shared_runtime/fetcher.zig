@@ -1,5 +1,7 @@
 //! Interface for fetching equations to the worker.
 const std = @import("std");
+const counters = @import("config").stats.counters;
+const Counter = @import("metrics.zig").Counter;
 const Types = @import("types.zig");
 const Equation = Types.Equation;
 
@@ -15,6 +17,13 @@ pub const VTable = struct {
     push: *const fn (*anyopaque, Equation) Error!void,
     pushUrgent: *const fn (*anyopaque, Equation) Error!void,
     pushLazy: *const fn (*anyopaque, Equation) Error!void,
+};
+
+/// A user counts each fetch once, including any attempts to steal from peers.
+pub const Stats = struct {
+    pushes: Counter = .{},
+    empty_pops: Counter = .{},
+    successful_pops: Counter = .{},
 };
 
 pub inline fn fetch(self: EquationFetcher) ?Equation {
@@ -37,26 +46,136 @@ pub const ThreeDeque = @import("fetcher/three_deque.zig");
 pub const Locked = @import("fetcher/locked.zig");
 pub const WorkStealing = @import("fetcher/work_stealing.zig");
 
+const StatsUser = struct {
+    const Self = @This();
+
+    const vtable: VTable = .{
+        .fetch = Self.fetch,
+        .push = Self.push,
+        .pushUrgent = Self.pushUrgent,
+        .pushLazy = Self.pushLazy,
+    };
+
+    inner: EquationFetcher,
+    stats: Stats align(std.atomic.cache_line) = .{},
+
+    fn equationFetcher(self: *Self) EquationFetcher {
+        return .{ .ptr = self, .vtable = &vtable };
+    }
+
+    fn fetch(ctx: *anyopaque) ?Equation {
+        const self: *Self = @ptrCast(@alignCast(ctx));
+
+        if (self.inner.fetch()) |eq| {
+            self.stats.successful_pops.increment();
+            return eq;
+        }
+
+        self.stats.empty_pops.increment();
+        return null;
+    }
+
+    fn publish(
+        ctx: *anyopaque,
+        eq: Equation,
+        comptime enqueue: anytype,
+    ) Error!void {
+        const self: *Self = @ptrCast(@alignCast(ctx));
+        try enqueue(self.inner, eq);
+        self.stats.pushes.increment();
+    }
+
+    fn push(ctx: *anyopaque, eq: Equation) Error!void {
+        try publish(ctx, eq, EquationFetcher.push);
+    }
+
+    fn pushUrgent(ctx: *anyopaque, eq: Equation) Error!void {
+        try publish(ctx, eq, EquationFetcher.pushUrgent);
+    }
+
+    fn pushLazy(ctx: *anyopaque, eq: Equation) Error!void {
+        try publish(ctx, eq, EquationFetcher.pushLazy);
+    }
+};
+
+/// Initialize in place because the user borrows storage.
+pub const SingleThreeDeque = struct {
+    storage: ThreeDeque,
+    user: if (counters) StatsUser else void,
+
+    pub fn init(self: *SingleThreeDeque, gpa: std.mem.Allocator) void {
+        self.storage = .init(gpa);
+
+        if (counters) {
+            self.user = .{ .inner = self.storage.equationFetcher() };
+        }
+    }
+
+    pub fn deinit(self: *SingleThreeDeque) void {
+        self.storage.deinit();
+    }
+
+    pub fn getUserStats(self: *SingleThreeDeque, index: usize) Stats {
+        std.debug.assert(index == 0);
+        return self.user.stats;
+    }
+
+    pub fn getVmUser(self: *SingleThreeDeque) EquationFetcher {
+        if (counters) {
+            return self.user.equationFetcher();
+        }
+
+        return self.storage.equationFetcher();
+    }
+};
+
 /// One shared set of queues. Initialize in place because the lock borrows storage.
 pub const SharedThreeDeque = struct {
     storage: ThreeDeque align(std.atomic.cache_line),
     locked: Locked,
+    users: if (counters) []StatsUser else void,
 
-    pub fn init(self: *SharedThreeDeque, gpa: std.mem.Allocator, _: usize) !void {
+    pub fn init(
+        self: *SharedThreeDeque,
+        gpa: std.mem.Allocator,
+        count: usize,
+    ) !void {
         self.initLocal(gpa);
+
+        if (counters) {
+            self.users = try gpa.alloc(StatsUser, count);
+
+            @memset(self.users, .{ .inner = self.locked.equationFetcher() });
+        }
     }
 
     fn initLocal(self: *SharedThreeDeque, gpa: std.mem.Allocator) void {
         self.storage = .init(gpa);
         self.locked = .init(self.storage.equationFetcher());
+
+        if (counters) {
+            self.users = &.{};
+        }
     }
 
-    pub fn deinit(self: *SharedThreeDeque, _: std.mem.Allocator) void {
+    pub fn deinit(self: *SharedThreeDeque, gpa: std.mem.Allocator) void {
+        if (counters) {
+            gpa.free(self.users);
+        }
+
         self.storage.deinit();
     }
 
-    pub fn getUser(self: *SharedThreeDeque, _: usize) EquationFetcher {
+    pub fn getUser(self: *SharedThreeDeque, index: usize) EquationFetcher {
+        if (counters) {
+            return self.users[index].equationFetcher();
+        }
+
         return self.locked.equationFetcher();
+    }
+
+    pub fn getUserStats(self: *SharedThreeDeque, index: usize) Stats {
+        return self.users[index].stats;
     }
 
     pub fn getVmUser(self: *SharedThreeDeque) EquationFetcher {
@@ -101,6 +220,10 @@ pub const WorkStealingThreeDeque = struct {
 
     pub fn getUser(self: *WorkStealingThreeDeque, index: usize) EquationFetcher {
         return self.work_stealing.getUser(index);
+    }
+
+    pub fn getUserStats(self: *WorkStealingThreeDeque, index: usize) Stats {
+        return self.work_stealing.getUserStats(index);
     }
 
     pub fn getVmUser(self: *WorkStealingThreeDeque) EquationFetcher {
@@ -177,5 +300,41 @@ test "workers grow independent local queues concurrently" {
         }
 
         try std.testing.expect(queue.fetch() == null);
+    }
+}
+
+test "count successful publications and external fetch results per user" {
+    if (!counters) {
+        return;
+    }
+
+    inline for (.{ SharedThreeDeque, WorkStealingThreeDeque }) |Storage| {
+        var failing = std.testing.FailingAllocator.init(
+            std.testing.allocator,
+            .{},
+        );
+        const gpa = failing.allocator();
+        var storage: Storage = undefined;
+        try storage.init(gpa, 2);
+        defer storage.deinit(gpa);
+
+        var agents: [2]Agent = undefined;
+        const eq = Equation{ .lhs = &agents[0], .rhs = &agents[1] };
+        const owner = storage.getUser(0);
+        try owner.push(eq);
+        try storage.getUser(0).pushLazy(eq);
+        failing.fail_index = failing.alloc_index;
+        try std.testing.expectError(error.OutOfMemory, owner.pushUrgent(eq));
+
+        const peer = storage.getUser(1);
+        try std.testing.expect(peer.fetch() != null);
+        try std.testing.expect(peer.fetch() != null);
+        try std.testing.expect(peer.fetch() == null);
+
+        try std.testing.expectEqual(2, storage.getUserStats(0).pushes.value);
+        try std.testing.expectEqual(0, storage.getUserStats(0).empty_pops.value);
+        try std.testing.expectEqual(0, storage.getUserStats(1).pushes.value);
+        try std.testing.expectEqual(1, storage.getUserStats(1).empty_pops.value);
+        try std.testing.expectEqual(2, storage.getUserStats(1).successful_pops.value);
     }
 }

@@ -7,10 +7,12 @@ const std = @import("std");
 pub const Builtin = @import("builtin.zig");
 pub const Interaction = @import("interactions.zig");
 pub const Importer = @import("importer.zig");
-const max_empty_scans = @import("config").max_empty_scans;
+const Config = @import("config");
+const max_empty_scans = Config.max_empty_scans;
 const Profiler = @import("profiler");
 
 const Runtime = @import("shared_runtime");
+const Timer = Runtime.Metrics.Timer;
 const Types = Runtime.Types;
 const Memory = Runtime.Memory;
 const EquationFetcher = Runtime.EquationFetcher;
@@ -21,6 +23,8 @@ const Condition = Compilation.Condition;
 
 const MainCtrl = @import("mt/main_ctrl.zig");
 const WorkerCtrl = @import("mt/worker_ctrl.zig");
+const Sig = @import("mt/signals.zig").Sig;
+const State = WorkerCtrl.State;
 const Link = @import("link.zig");
 
 const CoreMode = @import("core_types.zig").CoreMode;
@@ -49,12 +53,13 @@ mode: CoreMode,
 // VM's statement handling now, so this can be const.
 runtime: *const Runtime,
 
-/// Null in multithread mode: profiling is supported only single-threaded.
+/// Only the legacy single-threaded analyses need the profiler here.
 profiler: ?*Profiler,
 
 core_ctrl: ?CoreCtrl,
 local_ctx: LocalCtx,
 interactions: u64 = 0,
+state_timer: if (Config.stats.timers) StateTimer else struct {} = .{},
 
 registers: [number_of_registers]Value,
 condition_registers: [number_of_registers]Condition.Register.CondValue,
@@ -208,10 +213,55 @@ pub fn execInstructions(
     }
 }
 
+pub inline fn recordInteraction(c: *Core) void {
+    if (Config.stats.counters or Config.debug_printing.print_core_stats) {
+        c.interactions += 1;
+    }
+}
+
 inline fn evalUntilDone(c: *Core) !void {
     while (c.local_ctx.fetchEquation()) |eq| {
         try Interaction.evalEquation(c, eq);
     }
+}
+
+const StateTimer = struct {
+    since: u64 = 0,
+    busy_ns: u64 = 0,
+    searching_ns: u64 = 0,
+
+    fn transition(self: *StateTimer, from: State, io: std.Io) void {
+        self.transitionAt(from, Timer.now(io));
+    }
+
+    fn transitionAt(self: *StateTimer, from: State, now: u64) void {
+        switch (from) {
+            .applicant => {}, // The gap can include time between statements.
+            .searching => self.searching_ns += now - self.since,
+            .busy => self.busy_ns += now - self.since,
+            else => unreachable,
+        }
+
+        self.since = now;
+    }
+};
+
+inline fn putState(c: *Core, from: State, to: State) void {
+    // Once applicant is visible the VM may read all worker statistics.
+    if (Config.stats.timers and from != to) {
+        c.state_timer.transition(from, c.runtime.io);
+    }
+
+    c.workerCtrl().putState(to);
+}
+
+inline fn handleSignal(c: *Core, current: State, sig: Sig) State {
+    const next = current.sigNextState(sig) orelse current;
+
+    // The VM relies on the state being visible before ackSig.
+    c.putState(current, next);
+    c.workerCtrl().ackSig();
+    return next;
 }
 
 inline fn evalAsWorker(c: *Core) !void {
@@ -230,17 +280,12 @@ inline fn evalAsWorker(c: *Core) !void {
 
     live: while (true) {
         var cur_state = ctrl.getStatePriv();
+        const signal = if (cur_state == .goner) null else ctrl.receiveSig();
 
-        if (cur_state != .goner) {
-            if (ctrl.receiveSig()) |sig| {
-                cur_state = cur_state.sigNextState(sig) orelse cur_state;
+        if (signal) |sig| {
+            cur_state = c.handleSignal(cur_state, sig);
 
-                if (cur_state == .searching) empty_scans = 0;
-
-                // Must precede ackSig: the VM relies on it.
-                ctrl.putState(cur_state);
-                ctrl.ackSig();
-            }
+            if (cur_state == .searching) empty_scans = 0;
         }
 
         switch (cur_state) {
@@ -249,7 +294,7 @@ inline fn evalAsWorker(c: *Core) !void {
                     empty_scans += 1;
 
                     if (empty_scans >= max_empty_scans) {
-                        ctrl.putState(cur_state.applicantState());
+                        c.putState(cur_state, cur_state.applicantState());
                     }
 
                     continue :live;
@@ -257,15 +302,16 @@ inline fn evalAsWorker(c: *Core) !void {
                 empty_scans = 0;
 
                 if (cur_state == .searching) {
-                    cur_state = cur_state.busyState();
-                    ctrl.putState(cur_state);
+                    const next = cur_state.busyState();
+                    c.putState(cur_state, next);
+                    cur_state = next;
                 }
 
                 Interaction.evalEquation(c, eq) catch |err| {
                     // The test runner treats even expected error logs as failures.
                     const report = if (@import("builtin").is_test) log.warn else log.err;
                     report("core-{}: {s}", .{ c.id.worker, @errorName(err) });
-                    ctrl.putState(cur_state.gonerState());
+                    c.putState(cur_state, cur_state.gonerState());
                 };
             },
             .applicant => {
@@ -288,4 +334,16 @@ pub fn eval(c: *Core) !void {
             .worker => try evalAsWorker(c),
         },
     };
+}
+
+test "worker timing ignores gaps between assignments and statements" {
+    var timer: StateTimer = .{};
+    timer.transitionAt(.applicant, 10);
+    timer.transitionAt(.searching, 15);
+    timer.transitionAt(.busy, 25);
+    timer.transitionAt(.applicant, 1000);
+    timer.transitionAt(.searching, 1002);
+
+    try std.testing.expectEqual(7, timer.searching_ns);
+    try std.testing.expectEqual(10, timer.busy_ns);
 }

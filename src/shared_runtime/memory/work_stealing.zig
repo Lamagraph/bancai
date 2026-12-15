@@ -50,6 +50,7 @@ pub fn WorkStealingHeap(comptime T: type, comptime options: Options) type {
 
         const User = struct {
             index: usize align(std.atomic.cache_line),
+            stats: Memory.Stats = .{},
 
             private: Private = .init(),
             owner: Stealable.Owner,
@@ -89,16 +90,21 @@ pub fn WorkStealingHeap(comptime T: type, comptime options: Options) type {
             fn allocOne(ctx: *anyopaque) Heap.Error!*T {
                 const self: *User = @ptrCast(@alignCast(ctx));
 
-                if (self.private.allocOne()) |entry| return entry.toValue();
+                const entry = self.private.allocOne() orelse try self.refill();
+                self.stats.allocations.increment();
+                return entry.toValue();
+            }
 
+            fn refill(self: *User) !*Entry {
                 const block = try self.acquireBlock();
                 self.private.pushBlock(block);
 
-                return self.private.allocOne().?.toValue();
+                return self.private.allocOne().?;
             }
 
             fn freeOne(ctx: *anyopaque, elem: *T) void {
                 const self: *User = @ptrCast(@alignCast(ctx));
+                self.stats.frees.increment();
                 const entry = Entry.fromValue(elem);
 
                 if (self.private.freeOne(entry)) |block| {
@@ -202,6 +208,10 @@ pub fn WorkStealingHeap(comptime T: type, comptime options: Options) type {
         /// Copies share one user. Only one thread may use each index at a time.
         pub fn getUser(self: *Self, index: usize) Heap {
             return self.users[index].heap();
+        }
+
+        pub fn getUserStats(self: *Self, index: usize) Memory.Stats {
+            return self.users[index].stats;
         }
 
         pub fn getVmUser(self: *Self) Heap {
@@ -314,6 +324,13 @@ test "WorkStealingHeap: cross-thread free and exhaustive stealing after OOM" {
     try testing.expect(item != try local.allocOne());
     try testing.expectEqual(item, try local.allocOne());
     try testing.expectError(error.OutOfMemory, local.allocOne());
+
+    if (@import("config").stats.counters) {
+        try testing.expectEqual(3, pool.getUserStats(0).allocations.value);
+        try testing.expectEqual(0, pool.getUserStats(0).frees.value);
+        try testing.expectEqual(0, pool.getUserStats(3).allocations.value);
+        try testing.expectEqual(1, pool.getUserStats(3).frees.value);
+    }
 }
 
 test "WorkStealingHeap: disabling stealing keeps overflow with the freeing user" {

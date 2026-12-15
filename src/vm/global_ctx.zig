@@ -68,6 +68,13 @@ fn HeapStorage(comptime T: type) type {
             }
         }
 
+        pub fn getUserStats(self: Self, index: usize) Memory.Stats {
+            return switch (self) {
+                .single => |single| single.stats,
+                .multi => |multi| multi.getUserStats(index),
+            };
+        }
+
         fn getVmUser(self: Self) Memory.Heap(T) {
             return switch (self) {
                 .single => |single| single.heap(),
@@ -77,7 +84,7 @@ fn HeapStorage(comptime T: type) type {
     };
 }
 
-const SingleFetcher = EquationFetcher.ThreeDeque;
+const SingleFetcher = EquationFetcher.SingleThreeDeque;
 const MultiFetcher = switch (BuildConfig.fetcher) {
     .shared => EquationFetcher.SharedThreeDeque,
     .work_stealing => EquationFetcher.WorkStealingThreeDeque,
@@ -92,7 +99,7 @@ const FetcherStorage = union(enum) {
     fn init(gpa: std.mem.Allocator, config: Config) !Self {
         if (config.getMode() == .singleThread) {
             const single = try gpa.create(SingleFetcher);
-            single.* = .init(gpa);
+            single.init(gpa);
             return .{ .single = single };
         }
 
@@ -116,10 +123,15 @@ const FetcherStorage = union(enum) {
         }
     }
 
+    pub fn getUserStats(self: Self, index: usize) EquationFetcher.Stats {
+        return switch (self) {
+            inline else => |storage| storage.getUserStats(index),
+        };
+    }
+
     fn getVmUser(self: Self) EquationFetcher {
         return switch (self) {
-            .single => |single| single.equationFetcher(),
-            .multi => |multi| multi.getVmUser(),
+            inline else => |storage| storage.getVmUser(),
         };
     }
 };
@@ -278,6 +290,12 @@ test "fixed heaps use only the initial capacity" {
         const agent = try heap.allocOne();
         try std.testing.expectError(error.OutOfMemory, heap.allocOne());
         heap.freeOne(agent);
+
+        if (BuildConfig.stats.counters) {
+            const stats = storage.getUserStats(0);
+            try std.testing.expectEqual(1, stats.allocations.value);
+            try std.testing.expectEqual(1, stats.frees.value);
+        }
     }
 }
 
@@ -291,6 +309,13 @@ fn testStorageAllocation(gpa: std.mem.Allocator, config: Config) !void {
     var agents: [2]Agent = undefined;
     const fetcher = fetcher_storage.getVmUser();
     try fetcher.push(.{ .lhs = &agents[0], .rhs = &agents[1] });
+
+    if (BuildConfig.stats.counters and config.getMode() == .singleThread) {
+        try std.testing.expect(fetcher.fetch() != null);
+        const stats = fetcher_storage.getUserStats(0);
+        try std.testing.expectEqual(1, stats.pushes.value);
+        try std.testing.expectEqual(1, stats.successful_pops.value);
+    }
 }
 
 test "heap and fetcher storage release partial allocations in both execution modes" {

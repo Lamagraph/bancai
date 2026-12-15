@@ -25,6 +25,7 @@ pub fn BasicHeap(comptime T: type) type {
         free_idx: usize,
         capacity: usize,
         free_count: usize,
+        stats: Memory.Stats = .{},
         peak: if (BuildConfig.debug_printing.print_memory_usage) usize else void,
 
         pub fn init(gpa: std.mem.Allocator, capacity: usize) !Self {
@@ -61,6 +62,7 @@ pub fn BasicHeap(comptime T: type) type {
                 self.free_idx = idx;
                 self.entries[idx] = .{ .item = undefined };
                 self.free_count -= 1;
+                self.stats.allocations.increment();
 
                 if (BuildConfig.debug_printing.print_memory_usage) {
                     const used = self.capacity - self.free_count;
@@ -95,6 +97,7 @@ pub fn BasicHeap(comptime T: type) type {
 
             entry.* = .free;
             self.free_count += 1;
+            self.stats.frees.increment();
         }
 
         fn getUsage(ctx: *anyopaque) Usage {

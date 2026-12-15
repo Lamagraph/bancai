@@ -14,6 +14,7 @@ pub fn ObjPool(comptime T: type) type {
         capacity: usize,
         free_list: ?*Entry,
         free_count: usize,
+        stats: Memory.Stats = .{},
 
         peak: if (BuildConfig.debug_printing.print_memory_usage) usize else void,
 
@@ -50,6 +51,7 @@ pub fn ObjPool(comptime T: type) type {
             const entry = self.free_list orelse return error.OutOfMemory;
             self.free_list = entry.next;
             self.free_count -= 1;
+            self.stats.allocations.increment();
 
             if (BuildConfig.debug_printing.print_memory_usage) {
                 const used = self.capacity - self.free_count;
@@ -66,6 +68,7 @@ pub fn ObjPool(comptime T: type) type {
             entry.* = .{ .next = self.free_list };
             self.free_list = entry;
             self.free_count += 1;
+            self.stats.frees.increment();
         }
 
         fn getUsage(ctx: *anyopaque) Usage {
