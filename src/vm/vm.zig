@@ -4,10 +4,12 @@ const AST = @import("ast");
 const BuildConfig = @import("config");
 const Compilation = @import("compilation");
 const Profiler = @import("profiler");
+const WorkerMetrics = Profiler.StatementMetrics.Worker;
 const Instruction = Compilation.Instruction;
 const Diagnostic = Compilation.Diagnostic;
 const Printing = Profiler.Printing;
 const Runtime = @import("shared_runtime");
+const Metrics = Runtime.Metrics;
 const Memory = Runtime.Memory;
 const Types = Runtime.Types;
 const Agent = Types.Agent;
@@ -17,7 +19,6 @@ const Special = Types.Special;
 const EquationUnnormalized = Types.EquationUnnormalized;
 
 pub const Core = @import("core.zig");
-const CoreMode = @import("core_types.zig").CoreMode;
 const CoreId = @import("core_types.zig").CoreId;
 const CoreRc = @import("core_types.zig").CoreRc;
 const CoreRole = @import("core_types.zig").CoreRole;
@@ -109,11 +110,31 @@ pub fn init(runtime: *Runtime, cfg: Config, profiler: *Profiler) !Self {
 
     const mode = cfg.getMode();
 
+    if (mode == .multiThread) {
+        if (Metrics.enabled and cfg.warmup) {
+            log.err(
+                "statement profiling does not support multithreaded warmup",
+                .{},
+            );
+            return VmError.NotSupported;
+        }
+
+        if (Profiler.any_analysis) {
+            log.err(
+                "-Dbenchmark and -Dprint-memory-usage require a single thread",
+                .{},
+            );
+            return VmError.NotSupported;
+        }
+    }
+
     var main_core: Core = undefined;
     var vmode: VMode = undefined;
 
     var global_ctx = try GlobalCtx.init(runtime, cfg);
     errdefer global_ctx.deinit(runtime.gpa);
+
+    try profiler.prepareStatementMetrics(cfg.cores_num);
 
     switch (mode) {
         .singleThread => {
@@ -128,11 +149,6 @@ pub fn init(runtime: *Runtime, cfg: Config, profiler: *Profiler) !Self {
             );
         },
         .multiThread => {
-            if (Profiler.any_analysis) {
-                log.err("profiling is not supported in multithread mode", .{});
-                return VmError.NotSupported;
-            }
-
             vmode = try VMode.initM(cfg, runtime, runtime.gpa, global_ctx);
             errdefer vmode.deinit(runtime.gpa, global_ctx);
 
@@ -305,31 +321,26 @@ inline fn prepareActivePair(self: *Self, ap: AST.ActivePair) !?Profiler.Interact
     };
 }
 
-inline fn execActivePairVmCore(self: *Self) !void {
-    try self.main_core.eval();
-}
+inline fn activePairStmt(self: *Self, ap: AST.ActivePair) !void {
+    const interaction = try self.prepareActivePair(ap) orelse return;
+    self.startStatement(interaction);
 
-inline fn execActivePairMultiCores(self: *Self) !void {
-    // TODO:(kogora) implement warmup
-    std.debug.assert(!self.cfg.warmup);
-    if (self.cfg.warmup) {
-        try self.main_core.eval();
-        self.global_ctx.balanceEquations();
-        return;
+    switch (self.vmode) {
+        .s => try self.main_core.eval(),
+        .m => |*multi| {
+            // TODO:(kogora) implement warmup
+            std.debug.assert(!self.cfg.warmup);
+
+            if (self.cfg.warmup) {
+                try self.main_core.eval();
+                self.global_ctx.balanceEquations();
+            } else {
+                try multi.eval();
+            }
+        },
     }
 
-    try self.vmode.m.eval();
-}
-
-inline fn execActivePairMode(self: *Self, mode: CoreMode) !void {
-    switch (mode) {
-        .singleThread => try self.execActivePairVmCore(),
-        .multiThread => try self.execActivePairMultiCores(),
-    }
-}
-
-inline fn execActivePair(self: *Self, mode: CoreMode) !void {
-    try self.execActivePairMode(mode);
+    self.endStatement();
 }
 
 fn startCores(self: *Self) !void {
@@ -359,30 +370,117 @@ fn stopCores(self: *Self) void {
 }
 
 fn printCoreStats(self: *Self) void {
-    if (!BuildConfig.debug_printing.print_core_stats) return;
+    if (!BuildConfig.debug_printing.print_core_stats) {
+        return;
+    }
 
     var total = self.main_core.interactions;
     const slots: []Slot = switch (self.vmode) {
         .s => &.{},
         .m => |m| m.slots,
     };
+
     for (slots) |*slot| total += slot.core.interactions;
 
     printCoreStat("main", self.main_core.interactions, total);
+
     for (slots) |*slot| {
         var buf: [16]u8 = undefined;
         const name = std.fmt.bufPrint(&buf, "{}", .{slot.rawId()}) catch unreachable;
         printCoreStat(name, slot.core.interactions, total);
     }
+
     std.debug.print("total: {} interactions\n", .{total});
 }
 
 fn printCoreStat(name: []const u8, interactions: u64, total: u64) void {
-    const share = if (total == 0) 0 else @as(f64, @floatFromInt(interactions)) * 100 / @as(f64, @floatFromInt(total));
-    std.debug.print("core-{s}: {} interactions ({d:.1}%)\n", .{ name, interactions, share });
+    const share = if (total == 0)
+        0
+    else
+        @as(f64, @floatFromInt(interactions)) * 100 /
+            @as(f64, @floatFromInt(total));
+
+    std.debug.print("core-{s}: {} interactions ({d:.1}%)\n", .{
+        name,
+        interactions,
+        share,
+    });
+}
+
+fn workerMetrics(self: *const Self, index: usize) WorkerMetrics {
+    const core = switch (self.vmode) {
+        .s => &self.main_core,
+        .m => |*multi| &multi.slots[index].core,
+    };
+    var worker: WorkerMetrics = .{};
+
+    if (BuildConfig.stats.counters) {
+        const ctx = &self.global_ctx;
+        worker.core.interactions = core.interactions;
+        worker.fetcher = ctx.fetcher_storage.getUserStats(index);
+        worker.agent_heap = ctx.agent_storage.getUserStats(index);
+        worker.name_heap = ctx.name_storage.getUserStats(index);
+    }
+
+    if (BuildConfig.stats.timers and self.vmode == .m) {
+        worker.core.busy_ns = core.state_timer.busy_ns;
+        worker.core.searching_ns = core.state_timer.searching_ns;
+    }
+
+    return worker;
+}
+
+fn startStatement(self: *Self, interaction: Profiler.Interaction) void {
+    if (Metrics.enabled) {
+        const metrics = &self.profiler.statement_metrics;
+
+        if (BuildConfig.stats.counters and self.vmode == .m) {
+            metrics.vm.assignments = self.vmode.m.assignments.value;
+        }
+
+        // Worker zero borrows the VM heaps. Exclude root preparation.
+        for (metrics.workers, 0..) |*worker, index| {
+            worker.* = self.workerMetrics(index);
+        }
+    }
+
+    self.profiler.startInteraction(interaction);
+}
+
+fn endStatement(self: *Self) void {
+    self.profiler.endInteraction(.{
+        .agent_heap = self.global_ctx.agent_heap,
+        .name_heap = self.global_ctx.name_heap,
+    });
+
+    if (!Metrics.enabled) {
+        return;
+    }
+
+    const metrics = &self.profiler.statement_metrics;
+
+    if (BuildConfig.stats.counters and self.vmode == .m) {
+        const previous = metrics.vm.assignments;
+        metrics.vm.assignments = self.vmode.m.assignments.value - previous;
+    }
+
+    const elapsed_ns = if (BuildConfig.stats.timers and self.vmode == .m)
+        metrics.vm.elapsed_ns
+    else
+        null;
+
+    for (metrics.workers, 0..) |*worker, index| {
+        const current = self.workerMetrics(index);
+        worker.* = current.delta(worker.*, elapsed_ns);
+    }
+
+    self.profiler.recordStatementMetrics();
 }
 
 pub fn runProgram(self: *Self, program: AST.Program) !void {
+    self.profiler.startProgram();
+    defer self.profiler.endProgram();
+
     defer self.printCoreStats();
     try self.startCores();
     defer self.stopCores();
@@ -393,15 +491,7 @@ pub fn runProgram(self: *Self, program: AST.Program) !void {
             .free_stmt => |names| try self.freeStmt(names),
             .use_stmt => |import_path| try self.useStmt(import_path),
             .rule => |rule| try self.ruleStmt(rule),
-            .active_pair => |ap| {
-                const interaction = try self.prepareActivePair(ap) orelse continue;
-                self.profiler.startInteraction(interaction);
-                try self.execActivePair(self.main_core.mode);
-                self.profiler.endInteraction(.{
-                    .agent_heap = self.global_ctx.agent_heap,
-                    .name_heap = self.global_ctx.name_heap,
-                });
-            },
+            .active_pair => |ap| try self.activePairStmt(ap),
             else => unreachable,
         }
     }
@@ -482,6 +572,12 @@ test "failed urgent publication aborts reduction and joins all workers" {
 
     try std.testing.expectError(error.CoreFailed, vm.runProgram(program));
     try expectWorkersJoined(&vm);
+    try std.testing.expectEqual(0, profiler.stmt_cnt);
+
+    if (Metrics.enabled) {
+        try std.testing.expectEqual(0, profiler.totals.statements);
+    }
+
     try expectQueuesEmpty(&vm);
 }
 

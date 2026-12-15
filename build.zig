@@ -290,6 +290,8 @@ pub fn build(b: *std.Build) void {
     const generate_goldens = b.option(bool, "generate", "Generate golden tests") orelse false;
     const mode_str = if (generate_goldens) "generate" else "compare";
 
+    // Golden tests compare all of stderr, including diagnostics.
+    golden_testing_run_cmd.setEnvironmentVariable("BANCAI_QUIET_PROFILE", "1");
     golden_testing_run_cmd.addArtifactArg(exe);
     golden_testing_run_cmd.addArg(mode_str);
 
