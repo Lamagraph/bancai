@@ -11,7 +11,7 @@ const Runtime = @import("shared_runtime");
 const Memory = Runtime.Memory;
 const Types = Runtime.Types;
 const Agent = Types.Agent;
-const PtrOrNum = Types.PtrOrNum;
+const AgentRef = Types.AgentRef;
 const Value = Types.Value;
 const Name = Types.Name;
 const Special = Types.Special;
@@ -160,9 +160,9 @@ pub fn init(runtime: *Runtime, cfg: Config, profiler: *Profiler) !Self {
 
 fn objToValueNumber(num: AST.Object) !Value {
     const numtype = try Special.parse(num.name);
-    const ptr_or_num = PtrOrNum.fromSpec(numtype);
+    const agent_ref = AgentRef.fromSpec(numtype);
 
-    return .{ .agent = ptr_or_num };
+    return .{ .agent = agent_ref };
 }
 
 fn objToValueAgent(self: *Self, obj: AST.Object) anyerror!Value {
@@ -180,8 +180,8 @@ fn objToValueAgent(self: *Self, obj: AST.Object) anyerror!Value {
         }
     }
 
-    const ptr_or_num = PtrOrNum.fromPtr(agent);
-    return Value{ .agent = ptr_or_num };
+    const agent_ref = AgentRef.fromPtr(agent);
+    return Value{ .agent = agent_ref };
 }
 
 fn objToValueName(self: *Self, obj: AST.Object) !Value {
@@ -536,8 +536,8 @@ test "success on the last scan resets the budget without another assignment" {
 
     for (0..2) |_| {
         const eraser = try vm.main_core.createAgent(eraser_id);
-        const number = PtrOrNum.fromSpec(.{ .integer = 1 });
-        try vm.global_ctx.pushNormalizedEquation(.{ .lhs = PtrOrNum.fromPtr(eraser), .rhs = number });
+        const number = AgentRef.fromSpec(.{ .integer = 1 });
+        try vm.global_ctx.pushNormalizedEquation(.{ .lhs = AgentRef.fromPtr(eraser), .rhs = number });
     }
 
     // One assignment covers two successful budgets and one empty budget.

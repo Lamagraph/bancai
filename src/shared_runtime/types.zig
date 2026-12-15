@@ -14,14 +14,18 @@ pub const Agent = struct {
     ports: Ports = undefined,
     pub const Id = u32;
     pub const Arity = u8;
+
+    pub fn asAgentRef(self: *Agent) AgentRef {
+        return AgentRef.fromPtr(self);
+    }
 };
 
-pub const PtrOrNum = struct {
-    /// A structure for storing integer, float or pointer to Agent.
-    /// Pointers are at least 4-byte aligned, so the lowest 2 bits are free to hold the tag:
-    ///   0b00 - *Agent
-    ///   (payload << 2) | 0b10 - integer
-    ///   (payload << 2) | 0b11 - float
+/// A structure for storing integer, float or pointer to Agent.
+/// Pointers are at least 4-byte aligned, so the lowest 2 bits are free to hold the tag:
+/// - `0b00` - `*Agent`
+/// - `(payload << 2) | 0b10` - `integer`
+/// - `(payload << 2) | 0b11` - `float`
+pub const AgentRef = struct {
     raw: usize,
 
     comptime {
@@ -37,27 +41,27 @@ pub const PtrOrNum = struct {
     const float_tag_bits: usize = 0b11;
     const tag_mask: usize = 0b11;
 
-    pub fn isNum(self: PtrOrNum) bool {
+    pub fn isNum(self: AgentRef) bool {
         return (self.raw & 0b10 != 0);
     }
 
-    pub fn fromPtr(ptr: *Agent) PtrOrNum {
+    pub fn fromPtr(ptr: *Agent) AgentRef {
         return .{
             .raw = @intFromPtr(ptr),
         };
     }
-    pub fn fromSpec(special: Special) PtrOrNum {
+    pub fn fromSpec(special: Special) AgentRef {
         return switch (special) {
             .integer => |num| fromInt(num),
             .float => |num| fromFloat(num),
         };
     }
 
-    pub fn asPtr(self: PtrOrNum) *Agent {
+    pub fn asPtr(self: AgentRef) *Agent {
         std.debug.assert(!self.isNum());
         return @ptrFromInt(self.raw);
     }
-    pub fn asSpec(self: PtrOrNum) Special {
+    pub fn asSpec(self: AgentRef) Special {
         std.debug.assert(self.isNum());
         return switch (self.raw & tag_mask) {
             int_tag_bits => .{ .integer = asInt(self) },
@@ -66,19 +70,19 @@ pub const PtrOrNum = struct {
         };
     }
 
-    fn fromInt(num: i32) PtrOrNum {
+    fn fromInt(num: i32) AgentRef {
         const bits: u32 = @bitCast(num);
         return .{ .raw = ((@as(usize, bits) << 2) | int_tag_bits) };
     }
-    fn fromFloat(num: f32) PtrOrNum {
+    fn fromFloat(num: f32) AgentRef {
         const bits: u32 = @bitCast(num);
         return .{ .raw = ((@as(usize, bits) << 2) | float_tag_bits) };
     }
 
-    fn asInt(self: PtrOrNum) i32 {
+    fn asInt(self: AgentRef) i32 {
         return @bitCast(@as(u32, @truncate(self.raw >> 2)));
     }
-    fn asFloat(self: PtrOrNum) f32 {
+    fn asFloat(self: AgentRef) f32 {
         return @bitCast(@as(u32, @truncate(self.raw >> 2)));
     }
 };
@@ -140,7 +144,7 @@ pub const Name = struct {
     /// This function is used to check if the name chain
     /// contains an agent at the end or not
     /// without changing the chain
-    pub fn unwind(name: *const Name) ?PtrOrNum {
+    pub fn unwind(name: *const Name) ?AgentRef {
         var node = name;
         while (node.load()) |val| {
             switch (val) {
@@ -248,12 +252,12 @@ pub const Special = union(enum) {
 
 pub const Value = union(enum) {
     name: *Name,
-    agent: PtrOrNum,
+    agent: AgentRef,
 
-    pub fn getAgent(val: Value) ?PtrOrNum {
+    pub fn getAgent(val: Value) ?AgentRef {
         return switch (val) {
             .name => |name| name.unwind(),
-            .agent => |ptr_or_num| ptr_or_num,
+            .agent => |agent_ref| agent_ref,
         };
     }
 
@@ -280,8 +284,8 @@ pub const EquationUnnormalized = struct {
 };
 
 pub const Equation = struct {
-    lhs: PtrOrNum,
-    rhs: PtrOrNum,
+    lhs: AgentRef,
+    rhs: AgentRef,
 };
 
 test "resolving a name chain returns the agent and frees both names" {
@@ -295,15 +299,15 @@ test "resolving a name chain returns the agent and frees both names" {
     const b = try name_heap.allocOne();
     var target: Agent = .{ .id = 0 };
     const agent = &target;
-    const ptr_or_num = PtrOrNum.fromPtr(agent);
+    const agent_ref = agent.asAgentRef();
     a.* = .empty;
     b.* = .empty;
     try std.testing.expect(a.swap(.{ .name = b }) == null);
-    try std.testing.expect(b.swap(.{ .agent = ptr_or_num }) == null);
-    try std.testing.expectEqual(ptr_or_num, a.unwind().?);
+    try std.testing.expect(b.swap(.{ .agent = agent_ref }) == null);
+    try std.testing.expectEqual(agent_ref, a.unwind().?);
 
     const resolved = (Value{ .name = a }).resolve(name_heap);
-    try std.testing.expectEqual(ptr_or_num, resolved.agent);
+    try std.testing.expectEqual(agent_ref, resolved.agent);
 
     // Resolving the chain must release both slots in this two-name heap.
     const c = try name_heap.allocOne();
@@ -331,8 +335,8 @@ test "Name: second arrival gets the parked value" {
     var n: Name = .empty;
 
     try std.testing.expect(n.load() == null);
-    try std.testing.expect(n.swap(.{ .agent = PtrOrNum.fromPtr(&a) }) == null);
-    try std.testing.expectEqual(PtrOrNum.fromPtr(&a), n.swap(.{ .agent = PtrOrNum.fromPtr(&b) }).?.agent);
+    try std.testing.expect(n.swap(.{ .agent = (&a).asAgentRef() }) == null);
+    try std.testing.expectEqual((&a).asAgentRef(), n.swap(.{ .agent = (&b).asAgentRef() }).?.agent);
 }
 
 test "Name: arrivals are counted when enabled" {
@@ -344,17 +348,17 @@ test "Name: arrivals are counted when enabled" {
     try std.testing.expectEqual(2, n.arrivals.load(.monotonic));
 }
 
-test "PtrOrNum: decode and encode ptr returns same ptr" {
+test "AgentRef: decode and encode ptr returns same ptr" {
     var a: Agent = .{ .id = 0 };
     const ptr_a = &a;
-    const ptr_or_num = PtrOrNum.fromPtr(ptr_a);
+    const agent_ref = ptr_a.asAgentRef();
 
-    try std.testing.expectEqual(ptr_a, ptr_or_num.asPtr());
+    try std.testing.expectEqual(ptr_a, agent_ref.asPtr());
 }
 
-test "PtrOrNum: decode and encode Special returns same Special" {
+test "AgentRef: decode and encode Special returns same Special" {
     const a: Special = .{ .integer = 1 };
-    const ptr_or_num = PtrOrNum.fromSpec(a);
+    const agent_ref = AgentRef.fromSpec(a);
 
-    try std.testing.expectEqual(a, ptr_or_num.asSpec());
+    try std.testing.expectEqual(a, agent_ref.asSpec());
 }

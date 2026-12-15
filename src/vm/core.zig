@@ -29,7 +29,7 @@ const CoreRc = @import("core_types.zig").CoreRc;
 const CoreRole = @import("core_types.zig").CoreRole;
 
 const Agent = Types.Agent;
-const PtrOrNum = Types.PtrOrNum;
+const AgentRef = Types.AgentRef;
 const Value = Types.Value;
 const Name = Types.Name;
 const Equation = Types.Equation;
@@ -152,8 +152,8 @@ pub fn init(
 pub fn execInstructions(
     c: *Core,
     instrs: []Instruction,
-    _lagent: PtrOrNum,
-    _ragent: PtrOrNum,
+    _lagent: AgentRef,
+    _ragent: AgentRef,
     wildcarded: bool,
 ) !void {
     for (instrs) |instruction| {
@@ -161,10 +161,10 @@ pub fn execInstructions(
             .mk_agent => |id| {
                 const ag = try c.local_ctx.allocOneAgent();
                 ag.* = .{ .id = id };
-                c.registers[instruction.operand1] = .{ .agent = PtrOrNum.fromPtr(ag) };
+                c.registers[instruction.operand1] = .{ .agent = AgentRef.fromPtr(ag) };
             },
-            .mk_ptr_or_num => |ptr_or_num| {
-                c.registers[instruction.operand1] = .{ .agent = ptr_or_num };
+            .mk_ptr_or_num => |agent_ref| {
+                c.registers[instruction.operand1] = .{ .agent = agent_ref };
             },
             .put_into_port => |port_idx| {
                 c.registers[instruction.operand2].agent.asPtr().ports[port_idx] = c.registers[instruction.operand1];
@@ -206,7 +206,7 @@ pub fn execInstructions(
                             idx += 1;
                         }
                     } else {
-                        c.registers[idx] = .{ .agent = PtrOrNum.fromPtr(ragent) };
+                        c.registers[idx] = .{ .agent = AgentRef.fromPtr(ragent) };
                         idx += 1;
                     }
                 }

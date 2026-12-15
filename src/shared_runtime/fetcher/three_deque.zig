@@ -73,13 +73,13 @@ test "ThreeDeque preserves priority and FIFO within each queue" {
 
     var agents: [7]Types.Agent = undefined;
 
-    const rhs = Types.PtrOrNum.fromPtr(&agents[6]);
-    try fetcher.pushLazy(.{ .lhs = Types.PtrOrNum.fromPtr(&agents[4]), .rhs = rhs });
-    try fetcher.push(.{ .lhs = Types.PtrOrNum.fromPtr(&agents[2]), .rhs = rhs });
-    try fetcher.pushUrgent(.{ .lhs = Types.PtrOrNum.fromPtr(&agents[0]), .rhs = rhs });
-    try fetcher.pushLazy(.{ .lhs = Types.PtrOrNum.fromPtr(&agents[5]), .rhs = rhs });
-    try fetcher.push(.{ .lhs = Types.PtrOrNum.fromPtr(&agents[3]), .rhs = rhs });
-    try fetcher.pushUrgent(.{ .lhs = Types.PtrOrNum.fromPtr(&agents[1]), .rhs = rhs });
+    const rhs = (&agents[6]).asAgentRef();
+    try fetcher.pushLazy(.{ .lhs = (&agents[4]).asAgentRef(), .rhs = rhs });
+    try fetcher.push(.{ .lhs = (&agents[2]).asAgentRef(), .rhs = rhs });
+    try fetcher.pushUrgent(.{ .lhs = (&agents[0]).asAgentRef(), .rhs = rhs });
+    try fetcher.pushLazy(.{ .lhs = (&agents[5]).asAgentRef(), .rhs = rhs });
+    try fetcher.push(.{ .lhs = (&agents[3]).asAgentRef(), .rhs = rhs });
+    try fetcher.pushUrgent(.{ .lhs = (&agents[1]).asAgentRef(), .rhs = rhs });
 
     for (agents[0..6]) |*agent| {
         const result = fetcher.fetch() orelse return error.MissingEquation;

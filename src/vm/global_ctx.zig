@@ -7,7 +7,7 @@ const Memory = Runtime.Memory;
 const EquationFetcher = Runtime.EquationFetcher;
 const Types = Runtime.Types;
 const Agent = Types.Agent;
-const PtrOrNum = Types.PtrOrNum;
+const AgentRef = Types.AgentRef;
 const Name = Types.Name;
 const EquationUnnormalized = Types.EquationUnnormalized;
 
@@ -228,9 +228,9 @@ test "multithreaded fetch order follows the selected build option" {
 
     const worker = ctx.createLocalCtx(1).equation_fetcher;
     var root: Agent = .{ .id = 0 };
-    const root_ptr_or_num = PtrOrNum.fromPtr(&root);
+    const root_ptr_or_num = AgentRef.fromPtr(&root);
     var local: Agent = .{ .id = 1 };
-    const local_ptr_or_num = PtrOrNum.fromPtr(&local);
+    const local_ptr_or_num = AgentRef.fromPtr(&local);
     try ctx.pushNormalizedEquation(.{ .lhs = root_ptr_or_num, .rhs = local_ptr_or_num });
     try worker.push(.{ .lhs = local_ptr_or_num, .rhs = root_ptr_or_num });
 

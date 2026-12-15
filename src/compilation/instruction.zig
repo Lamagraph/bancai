@@ -16,7 +16,7 @@ const RegisterId = Scope.RegisterId;
 const NameInfo = Scope.NameInfo;
 
 const Agent = Types.Agent;
-const PtrOrNum = Types.PtrOrNum;
+const AgentRef = Types.AgentRef;
 const Special = Types.Special;
 const Name = Types.Name;
 const Value = Types.Value;
@@ -45,7 +45,7 @@ operand2: RegisterId = undefined,
 const Tag = union(enum) {
     mk_agent: Agent.Id,
     mk_name,
-    mk_ptr_or_num: PtrOrNum,
+    mk_ptr_or_num: AgentRef,
     put_into_port: Port.Idx,
     push,
     load_arguments,
@@ -65,9 +65,9 @@ pub fn mk_name(loc: RegisterId) Instruction {
     };
 }
 
-pub fn mk_ptr_or_num(ptr_or_num: PtrOrNum, loc: RegisterId) Instruction {
+pub fn mk_ptr_or_num(agent_ref: AgentRef, loc: RegisterId) Instruction {
     return .{
-        .tag = .{ .mk_ptr_or_num = ptr_or_num },
+        .tag = .{ .mk_ptr_or_num = agent_ref },
         .operand1 = loc,
     };
 }
@@ -126,8 +126,8 @@ pub fn debugPrintInstruction(runtime: *const Runtime, conditioned_rules: []Condi
                 .put_into_port => |port| {
                     std.debug.print("PUT INTO {} PORT", .{port});
                 },
-                .mk_ptr_or_num => |ptr_or_num| {
-                    std.debug.print("MKPTR_OR_NUM {any}", .{ptr_or_num});
+                .mk_ptr_or_num => |agent_ref| {
+                    std.debug.print("MKPTR_OR_NUM {any}", .{agent_ref});
                 },
             }
         }
@@ -173,7 +173,7 @@ pub fn compileNumber(
 ) !CompiledTerm {
     const special_reg = ctx.scope.getFree();
     const special = try Compilation.getNumberType(obj.portlist.?[0].val.name);
-    try ctx.appendInstruction(mk_ptr_or_num(PtrOrNum.fromSpec(special), special_reg));
+    try ctx.appendInstruction(mk_ptr_or_num(AgentRef.fromSpec(special), special_reg));
 
     return .{ .reg = special_reg };
 }

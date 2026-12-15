@@ -69,8 +69,8 @@ test "a worker can publish again after an allocation failure" {
     const worker = locked.equationFetcher();
     var agents: [2]Types.Agent = undefined;
     const eq = Types.Equation{
-        .lhs = Types.PtrOrNum.fromPtr(&agents[0]),
-        .rhs = Types.PtrOrNum.fromPtr(&agents[1]),
+        .lhs = (&agents[0]).asAgentRef(),
+        .rhs = (&agents[1]).asAgentRef(),
     };
 
     allocator.fail_index = 0;
@@ -92,8 +92,8 @@ test "failed urgent and lazy pushes leave existing work intact" {
     const worker = locked.equationFetcher();
     var agents: [2]Types.Agent = undefined;
     const eq = Types.Equation{
-        .lhs = Types.PtrOrNum.fromPtr(&agents[0]),
-        .rhs = Types.PtrOrNum.fromPtr(&agents[1]),
+        .lhs = (&agents[0]).asAgentRef(),
+        .rhs = (&agents[1]).asAgentRef(),
     };
 
     try worker.push(eq);

@@ -17,7 +17,7 @@ const Debug = @import("debug");
 pub const Config = @import("config");
 
 const Agent = Types.Agent;
-const PtrOrNum = Types.PtrOrNum;
+const AgentRef = Types.AgentRef;
 const Value = Types.Value;
 const Name = Types.Name;
 const Equation = Types.Equation;
@@ -34,7 +34,7 @@ const EvaluationError = error{
     WrongType,
 };
 
-fn evalCondition(c: *Core, lagent: PtrOrNum, ragent: PtrOrNum, instructions: []Condition.Instruction) !bool {
+fn evalCondition(c: *Core, lagent: AgentRef, ragent: AgentRef, instructions: []Condition.Instruction) !bool {
     const registers = &c.condition_registers;
     for (instructions) |instr| {
         switch (instr.tag) {
@@ -50,11 +50,11 @@ fn evalCondition(c: *Core, lagent: PtrOrNum, ragent: PtrOrNum, instructions: []C
                     const idx = port.idx orelse break :val .{ .agent = owner };
                     owner.ports[idx] = owner.ports[idx].resolve(c.local_ctx.name_heap);
                     switch (owner.ports[idx]) {
-                        .agent => |ptr_or_num| {
-                            if (ptr_or_num.isNum()) {
-                                break :val .{ .special = ptr_or_num.asSpec() };
+                        .agent => |agent_ref| {
+                            if (agent_ref.isNum()) {
+                                break :val .{ .special = agent_ref.asSpec() };
                             } else {
-                                break :val .{ .agent = ptr_or_num.asPtr() };
+                                break :val .{ .agent = agent_ref.asPtr() };
                             }
                         },
                         .name => return EvaluationError.EmptyName,
@@ -230,7 +230,7 @@ pub fn evalEquation(c: *Core, eq: Equation) !void {
             return error.NoSuchRule;
         },
         .swap => {
-            std.mem.swap(PtrOrNum, &lagent, &ragent);
+            std.mem.swap(AgentRef, &lagent, &ragent);
             continue :evaluation .normal;
         },
         .wildcard_lhs => {
@@ -238,7 +238,7 @@ pub fn evalEquation(c: *Core, eq: Equation) !void {
             continue :evaluation .normal;
         },
         .wildcard_rhs => {
-            std.mem.swap(PtrOrNum, &lagent, &ragent);
+            std.mem.swap(AgentRef, &lagent, &ragent);
             continue :evaluation .wildcard_lhs;
         },
     }

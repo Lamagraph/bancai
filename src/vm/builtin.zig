@@ -9,7 +9,7 @@ const Agent = Types.Agent;
 const Value = Types.Value;
 const Name = Types.Name;
 const Special = Types.Special;
-const PtrOrNum = Types.PtrOrNum;
+const AgentRef = Types.AgentRef;
 const EquationUnnormalized = Types.EquationUnnormalized;
 
 const Config = @import("config");
@@ -21,7 +21,7 @@ pub const BuiltinAgentError = error{
     BadSecondaryArgument,
 } || std.mem.Allocator.Error;
 
-const BuiltinSignature = *const fn (*Core, PtrOrNum, PtrOrNum) BuiltinAgentError!void;
+const BuiltinSignature = *const fn (*Core, AgentRef, AgentRef) BuiltinAgentError!void;
 
 pub var BuiltinTable: std.AutoHashMap(Agent.Id, BuiltinSignature) = undefined;
 
@@ -108,14 +108,14 @@ pub const builtin_agents = [_]BuiltinAgent{
 
 // Add more builtin agents logic here
 
-pub fn exiter(c: *Core, self: PtrOrNum, other: PtrOrNum) BuiltinAgentError!void {
+pub fn exiter(c: *Core, self: AgentRef, other: AgentRef) BuiltinAgentError!void {
     _ = c;
     _ = self;
     _ = other;
     return BuiltinAgentError.Exiter;
 }
 
-pub fn unbuiltin(c: *Core, self: PtrOrNum, other: PtrOrNum) BuiltinAgentError!void {
+pub fn unbuiltin(c: *Core, self: AgentRef, other: AgentRef) BuiltinAgentError!void {
     _ = c;
     _ = self;
     _ = other;
@@ -141,7 +141,7 @@ pub const Eraser = struct {
         switch (val) {
             .name => |name| {
                 const eraser_agent = try createEraser(c);
-                const eq = Link.link(c.local_ctx.name_heap, .{ .name = name }, .{ .agent = PtrOrNum.fromPtr(eraser_agent) }) orelse return;
+                const eq = Link.link(c.local_ctx.name_heap, .{ .name = name }, .{ .agent = AgentRef.fromPtr(eraser_agent) }) orelse return;
 
                 c.local_ctx.freeOneAgent(eraser_agent);
                 if (eq.lhs.isNum() or eq.rhs.isNum()) return;
@@ -158,7 +158,7 @@ pub const Eraser = struct {
     }
 };
 
-pub fn eraser(c: *Core, self: PtrOrNum, other: PtrOrNum) BuiltinAgentError!void {
+pub fn eraser(c: *Core, self: AgentRef, other: AgentRef) BuiltinAgentError!void {
     defer c.local_ctx.freeOneAgent(self.asPtr());
     if (other.isNum()) return;
 
@@ -185,9 +185,9 @@ const copying_duplicator = struct {
         },
     };
 
-    pub fn makeCopy(ctx: *const CopyContext, port_idx: usize, ptr_or_num: PtrOrNum) !PtrOrNum {
-        if (ptr_or_num.isNum()) return ptr_or_num;
-        const agent = ptr_or_num.asPtr();
+    pub fn makeCopy(ctx: *const CopyContext, port_idx: usize, agent_ref: AgentRef) !AgentRef {
+        if (agent_ref.isNum()) return agent_ref;
+        const agent = agent_ref.asPtr();
         const ag_copy = try ctx.c.createAgent(agent.id);
         const ag_arity = ctx.c.runtime.agent_arities.arityOf(agent.id);
         for (0..ag_arity) |idx| {
@@ -218,11 +218,11 @@ const copying_duplicator = struct {
                 },
             }
         }
-        return PtrOrNum.fromPtr(ag_copy);
+        return AgentRef.fromPtr(ag_copy);
     }
-    pub fn copyNames(ctx: *const CopyContext, ptr_or_num: PtrOrNum) !PtrOrNum {
-        if (ptr_or_num.isNum()) return ptr_or_num;
-        const agent = ptr_or_num.asPtr();
+    pub fn copyNames(ctx: *const CopyContext, agent_ref: AgentRef) !AgentRef {
+        if (agent_ref.isNum()) return agent_ref;
+        const agent = agent_ref.asPtr();
         const ag_arity = ctx.c.runtime.agent_arities.arityOf(agent.id);
         for (0..ag_arity) |idx| {
             const port = agent.ports[idx];
@@ -260,11 +260,11 @@ const copying_duplicator = struct {
                 },
             }
         }
-        return PtrOrNum.fromPtr(agent);
+        return AgentRef.fromPtr(agent);
     }
 };
 
-pub fn dupCopy(c: *Core, _self: PtrOrNum, ptr_or_num: PtrOrNum) BuiltinAgentError!void {
+pub fn dupCopy(c: *Core, _self: AgentRef, agent_ref: AgentRef) BuiltinAgentError!void {
     const self = _self.asPtr();
     defer c.local_ctx.freeOneAgent(self);
     // This allocates :(
@@ -285,10 +285,10 @@ pub fn dupCopy(c: *Core, _self: PtrOrNum, ptr_or_num: PtrOrNum) BuiltinAgentErro
         .names_map = &names_map,
     };
 
-    _ = try copying_duplicator.copyNames(&ctx, ptr_or_num);
+    _ = try copying_duplicator.copyNames(&ctx, agent_ref);
 
     for (1..arity) |port_idx| {
-        const copy = try copying_duplicator.makeCopy(&ctx, port_idx, ptr_or_num);
+        const copy = try copying_duplicator.makeCopy(&ctx, port_idx, agent_ref);
         try c.local_ctx.pushUrgent(EquationUnnormalized{
             .lhs = self.ports[port_idx],
             .rhs = Value{ .agent = copy },
@@ -305,7 +305,7 @@ pub fn dupCopy(c: *Core, _self: PtrOrNum, ptr_or_num: PtrOrNum) BuiltinAgentErro
         outer.dup_agent.ports[0] = .{ .name = new_self_name };
         try c.local_ctx.pushUrgent(.{
             .lhs = .{ .name = self_name },
-            .rhs = .{ .agent = PtrOrNum.fromPtr(outer.dup_agent) },
+            .rhs = .{ .agent = AgentRef.fromPtr(outer.dup_agent) },
         });
     }
 
@@ -313,11 +313,11 @@ pub fn dupCopy(c: *Core, _self: PtrOrNum, ptr_or_num: PtrOrNum) BuiltinAgentErro
     // it is still being copied or rewired.
     try c.local_ctx.pushUrgent(EquationUnnormalized{
         .lhs = self.ports[0],
-        .rhs = Value{ .agent = ptr_or_num },
+        .rhs = Value{ .agent = agent_ref },
     });
 }
 
-pub fn tuple(c: *Core, _self: PtrOrNum, _other: PtrOrNum) BuiltinAgentError!void {
+pub fn tuple(c: *Core, _self: AgentRef, _other: AgentRef) BuiltinAgentError!void {
     const self = _self.asPtr();
     const other = _other.asPtr();
     if (self.id != other.id) {
@@ -337,7 +337,7 @@ pub fn tuple(c: *Core, _self: PtrOrNum, _other: PtrOrNum) BuiltinAgentError!void
     }
 }
 
-pub fn number(c: *Core, self: PtrOrNum, _other: PtrOrNum) BuiltinAgentError!void {
+pub fn number(c: *Core, self: AgentRef, _other: AgentRef) BuiltinAgentError!void {
     const adder_id = comptime BuiltinNameMap.get("Add").?;
     const mult_id = comptime BuiltinNameMap.get("Mul").?;
     const div_id = comptime BuiltinNameMap.get("Div").?;
@@ -362,9 +362,9 @@ pub fn number(c: *Core, self: PtrOrNum, _other: PtrOrNum) BuiltinAgentError!void
             port.* = port.*.resolve(_c.local_ctx.name_heap);
             switch (port.*) {
                 .name => return null,
-                .agent => |ptr_or_num| {
-                    if (ptr_or_num.isNum()) return ptr_or_num.asSpec();
-                    const agent = ptr_or_num.asPtr();
+                .agent => |agent_ref| {
+                    if (agent_ref.isNum()) return agent_ref.asSpec();
+                    const agent = agent_ref.asPtr();
                     const result = getSecondValue(&agent.ports[0], _c);
                     if (result != null) {
                         _c.local_ctx.freeOneAgent(agent);
@@ -388,7 +388,7 @@ pub fn number(c: *Core, self: PtrOrNum, _other: PtrOrNum) BuiltinAgentError!void
         const port = other.ports[1];
         other.ports[1] = .{ .agent = self };
         const eq = EquationUnnormalized{
-            .lhs = .{ .agent = PtrOrNum.fromPtr(other) },
+            .lhs = .{ .agent = AgentRef.fromPtr(other) },
             .rhs = port,
         };
         try c.local_ctx.pushEquation(eq);
@@ -410,12 +410,12 @@ pub fn number(c: *Core, self: PtrOrNum, _other: PtrOrNum) BuiltinAgentError!void
 
     const eq = EquationUnnormalized{
         .lhs = other.ports[0],
-        .rhs = .{ .agent = PtrOrNum.fromSpec(ret) },
+        .rhs = .{ .agent = AgentRef.fromSpec(ret) },
     };
     try c.local_ctx.pushUrgent(eq);
 }
 
-pub fn make_random_list(c: *Core, _self: PtrOrNum, other: PtrOrNum) BuiltinAgentError!void {
+pub fn make_random_list(c: *Core, _self: AgentRef, other: AgentRef) BuiltinAgentError!void {
     const self = _self.asPtr();
     if (!(other.isNum())) return BuiltinAgentError.NoRuleSpecified;
 
@@ -437,7 +437,7 @@ pub fn make_random_list(c: *Core, _self: PtrOrNum, other: PtrOrNum) BuiltinAgent
     const lst = blk: {
         if (num > 0) {
             const ag = try c.createAgent(BuiltinNameMap.get("Cons").?);
-            ag.ports[0] = Value{ .agent = PtrOrNum.fromSpec(Special{ .integer = rand.intRangeAtMost(i32, -10000, 10000) }) };
+            ag.ports[0] = Value{ .agent = AgentRef.fromSpec(Special{ .integer = rand.intRangeAtMost(i32, -10000, 10000) }) };
             break :blk ag;
         } else {
             break :blk try c.createAgent(BuiltinNameMap.get("Nil").?);
@@ -447,18 +447,18 @@ pub fn make_random_list(c: *Core, _self: PtrOrNum, other: PtrOrNum) BuiltinAgent
     var node = lst;
     for (1..@as(usize, @intCast(num))) |_| {
         var new_node = try c.createAgent(BuiltinNameMap.get("Cons").?);
-        new_node.ports[0] = Value{ .agent = PtrOrNum.fromSpec(Special{ .integer = rand.intRangeAtMost(i32, -10000, 10000) }) };
-        node.ports[1] = Value{ .agent = PtrOrNum.fromPtr(new_node) };
+        new_node.ports[0] = Value{ .agent = AgentRef.fromSpec(Special{ .integer = rand.intRangeAtMost(i32, -10000, 10000) }) };
+        node.ports[1] = Value{ .agent = AgentRef.fromPtr(new_node) };
         node = new_node;
     }
 
     if (num > 0) {
-        node.ports[1] = Value{ .agent = PtrOrNum.fromPtr(try c.createAgent(BuiltinNameMap.get("Nil").?)) };
+        node.ports[1] = Value{ .agent = AgentRef.fromPtr(try c.createAgent(BuiltinNameMap.get("Nil").?)) };
     }
 
     const eq = EquationUnnormalized{
         .lhs = self.ports[0],
-        .rhs = Value{ .agent = PtrOrNum.fromPtr(lst) },
+        .rhs = Value{ .agent = AgentRef.fromPtr(lst) },
     };
     try c.local_ctx.pushEquation(eq);
 }

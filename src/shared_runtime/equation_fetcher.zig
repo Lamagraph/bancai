@@ -109,7 +109,6 @@ pub const WorkStealingThreeDeque = struct {
 };
 
 const Agent = Types.Agent;
-const PtrOrNum = Types.PtrOrNum;
 
 fn testStorageAllocation(gpa: std.mem.Allocator) !void {
     var storage: WorkStealingThreeDeque = undefined;
@@ -118,8 +117,8 @@ fn testStorageAllocation(gpa: std.mem.Allocator) !void {
 
     var agents: [2]Agent = undefined;
     const eq = Types.Equation{
-        .lhs = PtrOrNum.fromPtr(&agents[0]),
-        .rhs = PtrOrNum.fromPtr(&agents[1]),
+        .lhs = (&agents[0]).asAgentRef(),
+        .rhs = (&agents[1]).asAgentRef(),
     };
 
     for (0..4) |index| {
@@ -147,8 +146,8 @@ test "workers grow independent local queues concurrently" {
         fn run(self: *@This(), start: *std.Io.Event) void {
             start.waitUncancelable(std.testing.io);
             const eq = Types.Equation{
-                .lhs = PtrOrNum.fromPtr(&self.agent),
-                .rhs = PtrOrNum.fromPtr(&self.agent),
+                .lhs = (&self.agent).asAgentRef(),
+                .rhs = (&self.agent).asAgentRef(),
             };
 
             for (0..256) |_| {
