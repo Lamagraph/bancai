@@ -1,4 +1,4 @@
-//! This module encapsulates prints to stdout and whatever.
+//! Print program output to stdout and profiling reports to stderr.
 const std = @import("std");
 
 const Runtime = @import("shared_runtime");
@@ -11,6 +11,11 @@ const Name = Types.Name;
 const Equation = Types.Equation;
 
 const Config = @import("config");
+const Profiler = @import("profiler.zig");
+const StatementMetrics = Profiler.StatementMetrics;
+const Metric = StatementMetrics.Metric;
+const Totals = StatementMetrics.Totals;
+const Writer = std.Io.Writer;
 
 pub const BufferedStringStream = struct {
     buffer: []u8,
@@ -184,6 +189,157 @@ pub fn tryPrint(runtime: *const Runtime, gpa: std.mem.Allocator, val: Value) !vo
     var stdout = std.Io.File.stdout();
     var writer = stdout.writerStreaming(runtime.io, &.{});
     try writer.interface.print("{s}\n", .{string});
+}
+
+pub fn printProgram(profiler: *const Profiler, program_ns: ?u64) !void {
+    const io = profiler.runtime.io;
+    const totals = profiler.totals;
+    const multi = profiler.statement_metrics.workers.len > 1;
+    var buffer: [512]u8 = undefined;
+    var stderr = std.Io.File.stderr().writerStreaming(io, &buffer);
+    const writer = &stderr.interface;
+    try writer.print("program statements={}", .{totals.statements});
+
+    if (program_ns) |ns| {
+        try writer.print(" program_ns={}", .{ns});
+    }
+
+    try writer.print(" elapsed_ns={}", .{totals.elapsed_ns});
+    try printTotals(writer, totals, multi);
+    try writer.flush();
+}
+
+pub fn printStatement(profiler: *const Profiler, totals: Totals) !void {
+    const runtime = profiler.runtime;
+    const metrics = profiler.statement_metrics;
+    const pair = profiler.current_statement.interaction;
+    const multi = metrics.workers.len > 1;
+    var buffer: [4096]u8 = undefined;
+    var stderr = std.Io.File.stderr().writerStreaming(runtime.io, &buffer);
+    const writer = &stderr.interface;
+    try writer.print("statement {} ({s} ~ {s})", .{
+        profiler.totals.statements,
+        runtime.getAgentName(pair.lhs).?,
+        runtime.getAgentName(pair.rhs).?,
+    });
+
+    for (metrics.vmMetrics()) |entry| {
+        const metric = entry orelse continue;
+        try writer.print(" {s}={}", .{ metric.name, metric.value });
+    }
+
+    try printTotals(writer, totals, multi);
+
+    if (Config.stats.counters or multi) {
+        try printWorkers(writer, metrics.workers, totals.interactions);
+    }
+
+    try writer.flush();
+}
+
+fn ratio(numerator: u64, denominator: u64) f64 {
+    return @as(f64, @floatFromInt(numerator)) /
+        @as(f64, @floatFromInt(denominator));
+}
+
+fn printTotals(writer: *Writer, totals: Totals, multi: bool) !void {
+    if (Config.stats.counters) {
+        try writer.print(" interactions={}", .{totals.interactions});
+
+        if (totals.elapsed_ns > 0) {
+            const rate = ratio(totals.interactions, totals.elapsed_ns) * 1e9;
+            try writer.print(" interactions/s={d:.1}", .{rate});
+        }
+
+        const pops = totals.empty_pops + totals.successful_pops;
+
+        if (pops > 0) {
+            const empty = ratio(totals.empty_pops, pops) * 100;
+            try writer.print(" empty_pops_pct={d:.2}", .{empty});
+        }
+    }
+
+    if (Config.stats.timers and multi and totals.elapsed_ns > 0) {
+        const busy = ratio(totals.busy_ns, totals.elapsed_ns);
+        try writer.print(" average_busy={d:.2}", .{busy});
+    }
+
+    try writer.writeByte('\n');
+}
+
+fn printWorkers(
+    writer: *Writer,
+    workers: []const StatementMetrics.Worker,
+    interactions: u64,
+) !void {
+    const multi = workers.len > 1;
+    try writer.writeAll("slot");
+    try printGroups(writer, workers[0], multi, .header);
+
+    if (Config.stats.counters) {
+        try writer.writeAll("\tbalance");
+    }
+
+    if (interactions > 0) {
+        try writer.writeAll("\twork_pct");
+    }
+
+    try writer.writeByte('\n');
+
+    for (workers, 0..) |worker, index| {
+        try writer.print("{}", .{index});
+        try printGroups(writer, worker, multi, .values);
+
+        if (Config.stats.counters) {
+            const pushes = worker.fetcher.pushes.value;
+            const pops = worker.fetcher.successful_pops.value;
+            try writer.print("\t{d}", .{@as(i128, pushes) - pops});
+
+            if (interactions > 0) {
+                const share = ratio(worker.core.interactions, interactions) * 100;
+                try writer.print("\t{d:.2}", .{share});
+            }
+        }
+
+        try writer.writeByte('\n');
+    }
+}
+
+const WorkerRow = enum {
+    header,
+    values,
+
+    fn print(self: WorkerRow, writer: *Writer, group: []const Metric) !void {
+        for (group) |metric| {
+            switch (self) {
+                .header => try writer.print("\t{s}", .{metric.name}),
+                .values => try writer.print("\t{}", .{metric.value}),
+            }
+        }
+    }
+};
+
+fn printGroups(
+    writer: *Writer,
+    worker: StatementMetrics.Worker,
+    multi: bool,
+    row: WorkerRow,
+) !void {
+    if (Config.stats.counters) {
+        try row.print(writer, &worker.coreCounters());
+    }
+
+    if (Config.stats.timers and multi) {
+        try row.print(writer, &worker.stateTimes());
+    }
+
+    if (Config.stats.counters) {
+        try row.print(writer, &worker.fetcherMetrics());
+        const agents = StatementMetrics.heapMetrics(worker.agent_heap, "agent_");
+        const names = StatementMetrics.heapMetrics(worker.name_heap, "name_");
+        try row.print(writer, &agents);
+        try row.print(writer, &names);
+    }
 }
 
 test {
