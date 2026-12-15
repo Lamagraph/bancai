@@ -10,6 +10,8 @@ const Exporter = @import("exporter.zig");
 const Config = @import("config");
 
 const Runtime = @import("shared_runtime");
+const Metrics = Runtime.Metrics;
+const Timer = Metrics.Timer;
 const Memory = Runtime.Memory;
 const Types = Runtime.Types;
 const Heap = Memory.Heap;
@@ -36,27 +38,6 @@ runtime: *const Runtime,
 pub const Interaction = struct {
     lhs: Agent.Id,
     rhs: Agent.Id,
-};
-
-const Timer = struct {
-    st: std.Io.Timestamp,
-    io: std.Io,
-
-    fn start(self: *Timer) void {
-        self.st = std.Io.Clock.awake.now(self.io);
-    }
-
-    fn stop(self: *Timer) std.Io.Duration {
-        const end = std.Io.Clock.awake.now(self.io);
-        return self.st.durationTo(end);
-    }
-
-    fn init(io: std.Io) Timer {
-        return .{
-            .io = io,
-            .st = undefined,
-        };
-    }
 };
 
 pub const RunResult = struct {

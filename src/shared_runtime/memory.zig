@@ -1,5 +1,7 @@
 const std = @import("std");
 
+const counters = @import("config").stats.counters;
+const Counter = @import("metrics.zig").Counter;
 const Types = @import("types.zig");
 
 pub const BasicHeap = @import("memory/basic.zig").BasicHeap;
@@ -42,6 +44,11 @@ pub const Usage = struct {
             self.peak,
         });
     }
+};
+
+pub const Stats = struct {
+    allocations: Counter = .{},
+    frees: Counter = .{},
 };
 
 pub fn Heap(comptime T: type) type {
@@ -87,28 +94,80 @@ pub fn SharedHeap(comptime T: type, comptime Storage: type) type {
         const Self = @This();
 
         storage: Storage,
+        users: if (counters) []StatsUser else void,
         locked: LockedHeap(T),
+
+        const StatsUser = struct {
+            const vtable: Heap(T).VTable = .{
+                .allocOne = allocOne,
+                .freeOne = freeOne,
+                .getUsage = getUsage,
+                .getAgentStructure = null,
+            };
+
+            locked: *LockedHeap(T),
+            stats: Stats align(std.atomic.cache_line) = .{},
+
+            fn allocOne(ctx: *anyopaque) Heap(T).Error!*T {
+                const self: *StatsUser = @ptrCast(@alignCast(ctx));
+                const item = try self.locked.heap().allocOne();
+                self.stats.allocations.increment();
+                return item;
+            }
+
+            fn freeOne(ctx: *anyopaque, elem: *T) void {
+                const self: *StatsUser = @ptrCast(@alignCast(ctx));
+                self.locked.heap().freeOne(elem);
+                self.stats.frees.increment();
+            }
+
+            fn getUsage(ctx: *anyopaque) Usage {
+                const self: *StatsUser = @ptrCast(@alignCast(ctx));
+                return self.locked.heap().getUsage();
+            }
+        };
 
         pub fn init(
             self: *Self,
             gpa: std.mem.Allocator,
-            _: usize,
+            count: usize,
             config: Config,
         ) !void {
+            if (count == 0) return error.InvalidSlotCount;
+
             self.storage = try .init(gpa, config.initial_heap_size);
+            errdefer self.storage.deinit(gpa);
             self.locked = .init(self.storage.heap());
+
+            if (counters) {
+                self.users = try gpa.alloc(StatsUser, count);
+
+                @memset(self.users, .{ .locked = &self.locked });
+            }
         }
 
         pub fn deinit(self: *Self, gpa: std.mem.Allocator) void {
+            if (counters) {
+                gpa.free(self.users);
+            }
+
             self.storage.deinit(gpa);
         }
 
-        pub fn getUser(self: *Self, _: usize) Heap(T) {
+        pub fn getUser(self: *Self, index: usize) Heap(T) {
+            if (counters) {
+                return .{ .ptr = &self.users[index], .vtable = &StatsUser.vtable };
+            }
+
             return self.locked.heap();
         }
 
+        pub fn getUserStats(self: *Self, index: usize) Stats {
+            return self.users[index].stats;
+        }
+
         pub fn getVmUser(self: *Self) Heap(T) {
-            return self.locked.heap();
+            return self.getUser(0);
         }
     };
 }
@@ -123,11 +182,21 @@ test "SharedHeap: the VM and all workers use the same heap" {
 
         const vm = pool.getVmUser();
         const worker = pool.getUser(1);
-        try std.testing.expectEqual(vm.ptr, worker.ptr);
+        try std.testing.expectEqual(!counters, vm.ptr == worker.ptr);
 
         const item = try vm.allocOne();
         try std.testing.expectError(error.OutOfMemory, worker.allocOne());
         worker.freeOne(item);
+
+        if (counters) {
+            const vm_stats = pool.getUserStats(0);
+            try std.testing.expectEqual(1, vm_stats.allocations.value);
+            try std.testing.expectEqual(0, vm_stats.frees.value);
+
+            const worker_stats = pool.getUserStats(1);
+            try std.testing.expectEqual(0, worker_stats.allocations.value);
+            try std.testing.expectEqual(1, worker_stats.frees.value);
+        }
 
         const reused = try pool.getUser(0).allocOne();
         try std.testing.expectEqual(item, reused);

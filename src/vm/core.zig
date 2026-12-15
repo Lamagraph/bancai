@@ -7,10 +7,12 @@ const std = @import("std");
 pub const Builtin = @import("builtin.zig");
 pub const Interaction = @import("interactions.zig");
 pub const Importer = @import("importer.zig");
-const max_empty_scans = @import("config").max_empty_scans;
+const Config = @import("config");
+const max_empty_scans = Config.max_empty_scans;
 const Profiler = @import("profiler");
 
 const Runtime = @import("shared_runtime");
+const Timer = Runtime.Metrics.Timer;
 const Types = Runtime.Types;
 const Memory = Runtime.Memory;
 const EquationFetcher = Runtime.EquationFetcher;
@@ -21,6 +23,8 @@ const Condition = Compilation.Condition;
 
 const MainCtrl = @import("mt/main_ctrl.zig");
 const WorkerCtrl = @import("mt/worker_ctrl.zig");
+const Sig = @import("mt/signals.zig").Sig;
+const State = WorkerCtrl.State;
 const Link = @import("link.zig");
 
 const CoreMode = @import("core_types.zig").CoreMode;
@@ -49,12 +53,13 @@ mode: CoreMode,
 // VM's statement handling now, so this can be const.
 runtime: *const Runtime,
 
-/// Null in multithread mode: profiling is supported only single-threaded.
+/// Only the legacy single-threaded analyses need the profiler here.
 profiler: ?*Profiler,
 
 core_ctrl: ?CoreCtrl,
 local_ctx: LocalCtx,
 interactions: u64 = 0,
+state_timer: if (Config.stats.timers) StateTimer else struct {} = .{},
 
 registers: [number_of_registers]Value,
 condition_registers: [number_of_registers]Condition.Register.CondValue,
@@ -208,76 +213,108 @@ pub fn execInstructions(
     }
 }
 
+pub inline fn recordInteraction(c: *Core) void {
+    if (Config.stats.counters or Config.debug_printing.print_core_stats) {
+        c.interactions += 1;
+    }
+}
+
 inline fn evalUntilDone(c: *Core) !void {
     while (c.local_ctx.fetchEquation()) |eq| {
         try Interaction.evalEquation(c, eq);
     }
 }
 
+const StateTimer = struct {
+    since_ns: u64 = 0,
+    busy_ns: u64 = 0,
+    searching_ns: u64 = 0,
+
+    fn transition(self: *StateTimer, from: State, now_ns: u64) void {
+        switch (from) {
+            .applicant => {}, // The gap can include time between statements.
+            .searching => self.searching_ns += now_ns - self.since_ns,
+            .busy => self.busy_ns += now_ns - self.since_ns,
+            else => unreachable,
+        }
+
+        self.since_ns = now_ns;
+    }
+};
+
+inline fn transitionTo(c: *Core, from: State, to: State) State {
+    from.assertTransition(to);
+
+    const timed = from != to and from != .newborn and from != .goner;
+
+    // Once applicant is visible the VM may read all worker statistics.
+    if (Config.stats.timers and timed) {
+        c.state_timer.transition(from, Timer.now(c.runtime.io));
+    }
+
+    c.workerCtrl().putState(to);
+    return to;
+}
+
+inline fn handleSignal(c: *Core, current: State, sig: Sig) State {
+    const next = current.sigNextState(sig) orelse current;
+
+    // The VM relies on the state being visible before ackSig.
+    const state = c.transitionTo(current, next);
+    c.workerCtrl().ackSig();
+    return state;
+}
+
 inline fn evalAsWorker(c: *Core) !void {
     const ctrl = c.workerCtrl();
 
-    { // Init work (newborn -> applicant)
-        const new_state = ctrl.getStatePriv().applicantState();
-        ctrl.putState(new_state);
-    }
-    defer { // Deinit work (goner -> corpse)
-        const new_state = ctrl.getStatePriv().corpseState();
-        ctrl.putState(new_state);
-    }
+    // Only this worker writes its state. The VM sends requests via signals.
+    var state = c.transitionTo(ctrl.getStatePriv(), .applicant);
+    defer _ = c.transitionTo(state, .corpse);
 
     var empty_scans: usize = 0;
 
     live: while (true) {
-        var cur_state = ctrl.getStatePriv();
+        if (ctrl.receiveSig()) |sig| {
+            state = c.handleSignal(state, sig);
 
-        if (cur_state != .goner) {
-            if (ctrl.receiveSig()) |sig| {
-                cur_state = cur_state.sigNextState(sig) orelse cur_state;
-
-                if (cur_state == .searching) empty_scans = 0;
-
-                // Must precede ackSig: the VM relies on it.
-                ctrl.putState(cur_state);
-                ctrl.ackSig();
-            }
+            if (state == .searching) empty_scans = 0;
         }
 
-        switch (cur_state) {
+        switch (state) {
             .searching, .busy => {
                 const eq = c.local_ctx.fetchEquation() orelse {
                     empty_scans += 1;
 
                     if (empty_scans >= max_empty_scans) {
-                        ctrl.putState(cur_state.applicantState());
+                        state = c.transitionTo(state, .applicant);
                     }
 
                     continue :live;
                 };
                 empty_scans = 0;
 
-                if (cur_state == .searching) {
-                    cur_state = cur_state.busyState();
-                    ctrl.putState(cur_state);
+                if (state == .searching) {
+                    state = c.transitionTo(state, .busy);
                 }
 
                 Interaction.evalEquation(c, eq) catch |err| {
                     // The test runner treats even expected error logs as failures.
                     const report = if (@import("builtin").is_test) log.warn else log.err;
                     report("core-{}: {s}", .{ c.id.worker, @errorName(err) });
-                    ctrl.putState(cur_state.gonerState());
+                    state = c.transitionTo(state, .goner);
+                    break :live;
                 };
             },
             .applicant => {
                 std.atomic.spinLoopHint();
             },
-            .goner => {
-                log.debug("core-{} is a goner", .{c.id.worker});
-                break :live;
-            },
+            .goner => break :live,
             .corpse, .newborn => unreachable,
         }
     }
+
+    log.debug("core-{} is a goner", .{c.id.worker});
 }
 
 pub fn eval(c: *Core) !void {
@@ -288,4 +325,16 @@ pub fn eval(c: *Core) !void {
             .worker => try evalAsWorker(c),
         },
     };
+}
+
+test "worker timing ignores gaps between assignments and statements" {
+    var timer: StateTimer = .{};
+    timer.transition(.applicant, 10);
+    timer.transition(.searching, 15);
+    timer.transition(.busy, 25);
+    timer.transition(.applicant, 1000);
+    timer.transition(.searching, 1002);
+
+    try std.testing.expectEqual(7, timer.searching_ns);
+    try std.testing.expectEqual(10, timer.busy_ns);
 }

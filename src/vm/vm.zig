@@ -599,12 +599,20 @@ test "the VM and worker zero take turns using the same heaps across reductions" 
     const zero = multi.slots[0].core.local_ctx;
     const peer = multi.slots[1].core.local_ctx;
     const shared = BuildConfig.multi_heap == .shared;
+    const same_user = shared and !BuildConfig.stats.counters;
+
     try std.testing.expectEqual(vm.global_ctx.agent_heap.ptr, main.agent_heap.ptr);
     try std.testing.expectEqual(vm.global_ctx.name_heap.ptr, main.name_heap.ptr);
     try std.testing.expectEqual(main.agent_heap.ptr, zero.agent_heap.ptr);
     try std.testing.expectEqual(main.name_heap.ptr, zero.name_heap.ptr);
-    try std.testing.expectEqual(shared, zero.agent_heap.ptr == peer.agent_heap.ptr);
-    try std.testing.expectEqual(shared, zero.name_heap.ptr == peer.name_heap.ptr);
+    try std.testing.expectEqual(
+        same_user,
+        zero.agent_heap.ptr == peer.agent_heap.ptr,
+    );
+    try std.testing.expectEqual(
+        same_user,
+        zero.name_heap.ptr == peer.name_heap.ptr,
+    );
     try std.testing.expectEqual(shared, main.agent_heap.vtable.getUsage != null);
 
     try multi.start();

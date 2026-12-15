@@ -1,6 +1,7 @@
 //! Worker core state and signal channel, shared with the VM.
 const std = @import("std");
 
+const Runtime = @import("shared_runtime");
 const DoorBell = @import("door_bell.zig").DoorBell;
 const Sig = @import("signals.zig").Sig;
 const SigChannel = @import("signals.zig").SigChannel;
@@ -9,7 +10,13 @@ const Self = @This();
 
 const AtomicState = std.atomic.Value(State);
 
-raw_state: AtomicState,
+// Avoid false sharing between controllers when profiling short statements.
+const alignment = if (Runtime.Metrics.enabled)
+    std.atomic.cache_line
+else
+    @alignOf(AtomicState);
+
+raw_state: AtomicState align(alignment),
 sig_ch: *SigChannel,
 bell: *DoorBell,
 pending: ?SigChannel.Pending = null,
@@ -58,24 +65,18 @@ pub const State = enum(u8) {
     goner,
     corpse,
 
-    pub inline fn applicantState(self: State) State {
-        std.debug.assert(self != .goner and self != .corpse);
-        return .applicant;
-    }
+    pub inline fn assertTransition(from: State, to: State) void {
+        // An ignored signal still republishes the current state before its ack.
+        if (from == to) return;
 
-    pub inline fn busyState(self: State) State {
-        std.debug.assert(self == .searching);
-        return .busy;
-    }
-
-    pub inline fn gonerState(self: State) State {
-        std.debug.assert(self == .applicant or self == .searching or self == .busy);
-        return .goner;
-    }
-
-    pub inline fn corpseState(self: State) State {
-        std.debug.assert(self == .goner);
-        return .corpse;
+        std.debug.assert(switch (from) {
+            .newborn => to == .applicant,
+            .applicant => to == .searching or to == .goner,
+            .searching => to == .busy or to == .applicant or to == .goner,
+            .busy => to == .applicant or to == .goner,
+            .goner => to == .corpse,
+            .corpse => false,
+        });
     }
 
     pub fn sigNextState(

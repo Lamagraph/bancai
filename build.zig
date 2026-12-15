@@ -15,6 +15,11 @@ pub const DebugPrintConfig = struct {
     benchmark: bool = false,
 };
 
+pub const StatsConfig = struct {
+    counters: bool = false,
+    timers: bool = false,
+};
+
 /// It doesn't return what you think it returns.
 pub fn setupGoldenTesting(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) struct {
     *std.Build.Step.Run,
@@ -234,8 +239,22 @@ pub fn build(b: *std.Build) void {
         .benchmark = b.option(bool, "benchmark", "Print time spent in interactions") orelse false,
     };
 
+    const stats = StatsConfig{
+        .counters = b.option(
+            bool,
+            "counters",
+            "Count VM and worker operations",
+        ) orelse false,
+        .timers = b.option(
+            bool,
+            "timers",
+            "Time the program and worker states",
+        ) orelse false,
+    };
+
     const options = b.addOptions();
     options.addOption(DebugPrintConfig, "debug_printing", debug_printing);
+    options.addOption(StatsConfig, "stats", stats);
 
     addHeapOptions(b, options);
     addMultithreadingOptions(b, options, optimize);
