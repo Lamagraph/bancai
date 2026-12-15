@@ -4,12 +4,15 @@ const Self = @This();
 
 const std = @import("std");
 
+pub const StatementMetrics = @import("statement_metrics.zig");
 pub const Printing = @import("printing.zig");
 const Exporter = @import("exporter.zig");
 
 const Config = @import("config");
 
 const Runtime = @import("shared_runtime");
+const Metrics = Runtime.Metrics;
+const Timer = Metrics.Timer;
 const Memory = Runtime.Memory;
 const Types = Runtime.Types;
 const Heap = Memory.Heap;
@@ -18,8 +21,12 @@ const Agent = Types.Agent;
 const Name = Types.Name;
 const AgentCount = Memory.AgentCount;
 
-pub const profile_memory = Config.heap == .basic and Config.debug_printing.benchmark and Config.debug_printing.print_memory_usage;
-pub const any_analysis = Config.debug_printing.benchmark or Config.debug_printing.print_memory_usage;
+const time_interactions = Config.debug_printing.benchmark or Metrics.enabled;
+pub const profile_memory = Config.heap == .basic and
+    Config.debug_printing.benchmark and
+    Config.debug_printing.print_memory_usage;
+pub const any_analysis = Config.debug_printing.benchmark or
+    Config.debug_printing.print_memory_usage;
 
 interaction_count: u64,
 profiling_window: ?u64,
@@ -32,31 +39,14 @@ timer: Timer,
 exporter: ?Exporter,
 
 runtime: *const Runtime,
+program_start_ns: if (Config.stats.timers) u64 else void = undefined,
+statement_metrics: if (Metrics.enabled) StatementMetrics else struct {} = .{},
+totals: if (Metrics.enabled) StatementMetrics.Totals else struct {} = .{},
+quiet: if (Metrics.enabled) bool else void,
 
 pub const Interaction = struct {
     lhs: Agent.Id,
     rhs: Agent.Id,
-};
-
-const Timer = struct {
-    st: std.Io.Timestamp,
-    io: std.Io,
-
-    fn start(self: *Timer) void {
-        self.st = std.Io.Clock.awake.now(self.io);
-    }
-
-    fn stop(self: *Timer) std.Io.Duration {
-        const end = std.Io.Clock.awake.now(self.io);
-        return self.st.durationTo(end);
-    }
-
-    fn init(io: std.Io) Timer {
-        return .{
-            .io = io,
-            .st = undefined,
-        };
-    }
 };
 
 pub const RunResult = struct {
@@ -255,24 +245,80 @@ pub fn collectAgentStructure(self: *Self, agent_heap: Heap(Agent)) std.mem.Alloc
     try invocations.append(self.runtime.gpa, data);
 }
 
+pub fn prepareStatementMetrics(self: *Self, count: usize) !void {
+    if (!Metrics.enabled) {
+        return;
+    }
+
+    const workers = try self.runtime.gpa.realloc(
+        self.statement_metrics.workers,
+        count,
+    );
+    self.statement_metrics = .{ .workers = workers };
+}
+
+pub fn recordStatementMetrics(self: *Self) void {
+    const totals = self.statement_metrics.totals();
+
+    // Reporting is best-effort. A closed stderr must not abort the program.
+    if (!self.quiet) {
+        Printing.printStatement(self, totals) catch {};
+    }
+
+    self.totals.add(totals);
+}
+
+pub fn startProgram(self: *Self) void {
+    if (Metrics.enabled) {
+        self.totals = .{};
+    }
+
+    if (Config.stats.timers) {
+        self.program_start_ns = Timer.now(self.runtime.io);
+    }
+}
+
+pub fn endProgram(self: *Self) void {
+    if (!Metrics.enabled) {
+        return;
+    }
+
+    const program_ns = if (Config.stats.timers)
+        Timer.now(self.runtime.io) - self.program_start_ns
+    else
+        null;
+
+    if (!self.quiet) {
+        Printing.printProgram(self, program_ns) catch {};
+    }
+}
+
 pub fn startInteraction(self: *Self, interaction: Interaction) void {
     self.current_statement = .{
         .interaction = interaction,
         .id = self.stmt_cnt,
         .duration = null,
-        .profiling_invocations = null,
+        .profiling_invocations = if (profile_memory) .empty else null,
     };
-    if (profile_memory) {
-        self.current_statement.profiling_invocations = .empty;
-    }
-    if (Config.debug_printing.benchmark) {
+
+    if (time_interactions) {
         self.timer.start();
     }
 }
 
 pub fn endInteraction(self: *Self, ctx: Context) void {
-    if (Config.debug_printing.benchmark) {
-        self.current_statement.duration = self.timer.stop();
+    if (time_interactions) {
+        const duration = self.timer.stop();
+
+        if (Metrics.enabled) {
+            self.statement_metrics.vm.elapsed_ns = @intCast(
+                duration.toNanoseconds(),
+            );
+        }
+
+        if (Config.debug_printing.benchmark) {
+            self.current_statement.duration = duration;
+        }
     }
 
     // The last interaction may have already collected it on a profiling window boundary.
@@ -384,15 +430,19 @@ pub fn init(runtime: *const Runtime, profiling_window: ?u64, export_path: ?[]con
         .current_statement = undefined,
         .runtime = runtime,
         .timer = .init(runtime.io),
+        .quiet = if (Metrics.enabled) false else {},
     };
 }
 
 pub fn deinit(self: *Self) void {
-    _ = self;
+    if (Metrics.enabled) {
+        self.runtime.gpa.free(self.statement_metrics.workers);
+    }
 }
 
 test {
     _ = .{
         Printing,
+        StatementMetrics,
     };
 }

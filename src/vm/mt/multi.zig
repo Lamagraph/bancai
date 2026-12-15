@@ -30,6 +30,7 @@ pub const Multi = struct {
 
     state: VmState,
     policy: SearchPolicy = .{},
+    assignments: Runtime.Metrics.Counter = .{},
 
     slots: []Slot,
 
@@ -209,6 +210,7 @@ pub const Multi = struct {
 
         while (it.next()) |index| {
             try self.slots[index].assign();
+            self.assignments.increment();
         }
     }
 

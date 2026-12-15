@@ -2,18 +2,9 @@
 const std = @import("std");
 const Types = @import("../types.zig");
 const Equation = Types.Equation;
-const EquationFetcher = @import("../equation_fetcher.zig");
-const Selector = @import("../selection/selector.zig").Selector;
+const EquationFetcher = @import("../fetcher.zig");
+const Selection = @import("../selection.zig");
 const Error = std.mem.Allocator.Error;
-
-const selection = @import("config").selection;
-const Strategy = switch (selection) {
-    .round_robin => @import("../selection/round_robin.zig"),
-    .random_start => @import("../selection/random_start.zig"),
-    .random_permutation => @import("../selection/random_permutation.zig"),
-};
-
-const FetcherSelector = Selector(EquationFetcher, Strategy);
 
 const Self = @This();
 
@@ -21,9 +12,15 @@ fetchers: []const EquationFetcher,
 users: []User,
 
 const User = struct {
+    const alignment = if (@import("config").stats.counters)
+        std.atomic.cache_line
+    else
+        1;
+
+    stats: EquationFetcher.Stats align(alignment) = .{},
     index: usize,
     fetchers: []const EquationFetcher,
-    selector: FetcherSelector,
+    selector: Selection.Selector(EquationFetcher),
 
     const vtable: EquationFetcher.VTable = .{
         .fetch = fetch,
@@ -34,7 +31,19 @@ const User = struct {
 
     fn fetch(ctx: *anyopaque) ?Equation {
         const self: *User = @ptrCast(@alignCast(ctx));
-        return self.fetchers[self.index].fetch() orelse self.steal();
+
+        if (self.fetchers[self.index].fetch()) |eq| {
+            self.stats.successful_pops.increment();
+            return eq;
+        }
+
+        if (self.steal()) |eq| {
+            self.stats.successful_pops.increment();
+            return eq;
+        }
+
+        self.stats.empty_pops.increment();
+        return null;
     }
 
     fn steal(self: *User) ?Equation {
@@ -47,31 +56,33 @@ const User = struct {
         return null;
     }
 
-    fn local(ctx: *anyopaque) EquationFetcher {
+    fn publish(
+        ctx: *anyopaque,
+        eq: Equation,
+        comptime enqueue: anytype,
+    ) Error!void {
         const self: *User = @ptrCast(@alignCast(ctx));
-        return self.fetchers[self.index];
+        try enqueue(self.fetchers[self.index], eq);
+        self.stats.pushes.increment();
     }
 
     fn push(ctx: *anyopaque, eq: Equation) Error!void {
-        try local(ctx).push(eq);
+        try publish(ctx, eq, EquationFetcher.push);
     }
 
     fn pushUrgent(ctx: *anyopaque, eq: Equation) Error!void {
-        try local(ctx).pushUrgent(eq);
+        try publish(ctx, eq, EquationFetcher.pushUrgent);
     }
 
     fn pushLazy(ctx: *anyopaque, eq: Equation) Error!void {
-        try local(ctx).pushLazy(eq);
+        try publish(ctx, eq, EquationFetcher.pushLazy);
     }
 };
 
 /// Keep the slice and its backing fetchers valid until deinit. The caller
 /// must provide thread-safe fetchers when workers run concurrently.
 pub fn init(gpa: std.mem.Allocator, fetchers: []const EquationFetcher) !Self {
-    if (fetchers.len == 0) return error.InvalidSlotCount;
-
-    if (selection == .random_permutation and fetchers.len - 1 > Strategy.capacity)
-        return error.InvalidSlotCount;
+    try Selection.validateSlotCount(fetchers.len);
 
     const users = try gpa.alloc(User, fetchers.len);
 
@@ -79,12 +90,7 @@ pub fn init(gpa: std.mem.Allocator, fetchers: []const EquationFetcher) !Self {
         user.* = .{
             .index = index,
             .fetchers = fetchers,
-            // Peer index i maps to slot i + 1 after excluding ourselves.
-            // Distinct, reproducible seeds keep random streams worker-local.
-            .selector = .init(switch (selection) {
-                .round_robin => .{ .start = index },
-                .random_start, .random_permutation => .{ .seed = index },
-            }),
+            .selector = .init(Selection.config(index)),
         };
     }
 
@@ -99,6 +105,10 @@ pub fn deinit(self: *Self, gpa: std.mem.Allocator) void {
 /// Copies borrow the same cursor. Use one worker thread per index.
 pub fn getUser(self: *Self, index: usize) EquationFetcher {
     return .{ .ptr = &self.users[index], .vtable = &User.vtable };
+}
+
+pub fn getUserStats(self: *Self, index: usize) EquationFetcher.Stats {
+    return self.users[index].stats;
 }
 
 /// Borrows slot zero without accessing its worker's cursor.

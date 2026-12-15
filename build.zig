@@ -1,7 +1,9 @@
 const std = @import("std");
-const HeapKind = @import("src/shared_runtime/memory.zig").HeapKind;
+const Memory = @import("src/shared_runtime/memory.zig");
+const HeapKind = Memory.HeapKind;
+const MultiHeapKind = enum { shared, work_stealing };
 
-const FetcherKind = enum { locked, work_stealing };
+const FetcherKind = enum { shared, work_stealing };
 const Selection = enum { round_robin, random_start, random_permutation };
 
 pub const DebugPrintConfig = struct {
@@ -11,6 +13,11 @@ pub const DebugPrintConfig = struct {
     print_frees: bool = false,
     print_core_stats: bool = false,
     benchmark: bool = false,
+};
+
+pub const StatsConfig = struct {
+    counters: bool = false,
+    timers: bool = false,
 };
 
 /// It doesn't return what you think it returns.
@@ -80,6 +87,54 @@ fn addMultithreadingOptions(
         "Assert that every name is visited at most twice",
     ) orelse (optimize == .debug);
     options.addOption(bool, "check_name_arrivals", check_name_arrivals);
+}
+
+fn addHeapOptions(b: *std.Build, options: *std.Build.Step.Options) void {
+    const heap = b.option(HeapKind, "heap", "Fixed-size heap (default: objpool)") orelse
+        .objpool;
+    options.addOption(HeapKind, "heap", heap);
+
+    const multi_heap = b.option(
+        MultiHeapKind,
+        "multi_heap",
+        "Multithreaded heap (default: work_stealing)",
+    ) orelse .work_stealing;
+    options.addOption(MultiHeapKind, "multi_heap", multi_heap);
+
+    const defaults = Memory.WorkStealingOptions{};
+    const block_size = b.option(
+        usize,
+        "block_size",
+        "Entries per work-stealing block",
+    ) orelse defaults.block_size;
+
+    if (block_size == 0) {
+        std.log.err("-Dblock_size must be greater than zero", .{});
+        b.invalid_user_input = true;
+    }
+
+    options.addOption(usize, "block_size", block_size);
+
+    const private_capacity = b.option(
+        usize,
+        "private_capacity",
+        "Full private blocks per worker",
+    ) orelse defaults.private_capacity;
+    options.addOption(usize, "private_capacity", private_capacity);
+
+    const stealable_capacity = b.option(
+        usize,
+        "stealable_capacity",
+        "Published block slots per worker (zero disables stealing)",
+    ) orelse defaults.stealable_capacity;
+    options.addOption(usize, "stealable_capacity", stealable_capacity);
+
+    const steal_attempts = b.option(
+        usize,
+        "steal_attempts",
+        "Peer probes before heap growth (default: half the workers)",
+    );
+    options.addOption(?usize, "steal_attempts", steal_attempts);
 }
 
 pub fn build(b: *std.Build) void {
@@ -184,12 +239,24 @@ pub fn build(b: *std.Build) void {
         .benchmark = b.option(bool, "benchmark", "Print time spent in interactions") orelse false,
     };
 
+    const stats = StatsConfig{
+        .counters = b.option(
+            bool,
+            "counters",
+            "Count VM and worker operations",
+        ) orelse false,
+        .timers = b.option(
+            bool,
+            "timers",
+            "Time the program and worker states",
+        ) orelse false,
+    };
+
     const options = b.addOptions();
     options.addOption(DebugPrintConfig, "debug_printing", debug_printing);
+    options.addOption(StatsConfig, "stats", stats);
 
-    const heap_kind = b.option(HeapKind, "heap", "Which heap implementation to use") orelse .objpool;
-    options.addOption(HeapKind, "heap", heap_kind);
-
+    addHeapOptions(b, options);
     addMultithreadingOptions(b, options, optimize);
 
     const mod_options = options.createModule();
@@ -223,6 +290,8 @@ pub fn build(b: *std.Build) void {
     const generate_goldens = b.option(bool, "generate", "Generate golden tests") orelse false;
     const mode_str = if (generate_goldens) "generate" else "compare";
 
+    // Golden tests compare all of stderr, including diagnostics.
+    golden_testing_run_cmd.setEnvironmentVariable("BANCAI_QUIET_PROFILE", "1");
     golden_testing_run_cmd.addArtifactArg(exe);
     golden_testing_run_cmd.addArg(mode_str);
 

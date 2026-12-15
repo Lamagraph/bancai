@@ -5,7 +5,7 @@ const AST = @import("ast");
 const SharedRuntime = @import("shared_runtime");
 const VM = @import("vm");
 const Profiler = @import("profiler");
-const Config = @import("config");
+const BuildConfig = @import("config");
 
 const clap = @import("clap");
 
@@ -15,8 +15,10 @@ const export_results = if (Profiler.any_analysis) "--export-csv-dir <str>       
 
 const help =
     \\-h, --help                     Display this help and exit.
-    \\-t, --threads <usize>          Specify number of threads to be run on. Profiling supports only 1. Default: 1
-    \\-m, --heap-size <usize>        Specify the initial size of the heap. Default: 1024
+    \\-t, --threads <usize>          Specify number of threads to be run on. Default: 1
+    \\-m, --heap-size <usize>        Entries per heap (growing: 2048, fixed: 1024).
+    \\    --max-heap-size <usize>    Work-stealing limit per heap (default: unlimited).
+    \\    --region-size <usize>      Work-stealing growth step (default: initial size).
     \\-f, --filepath <str>           Specify file to be interpreted.
     \\-w, --warmup                   In multiThread mode, have the main core take a first pass at reducing equations before handing off to the worker cores.
     \\
@@ -30,7 +32,6 @@ pub const std_options: std.Options = .{
     },
 };
 
-const DEFAULT_HEAP_SIZE: usize = 1024;
 const DEFAULT_CORES_NUM: usize = 1;
 
 // TODO: make it less cramped
@@ -52,7 +53,7 @@ pub fn main(init: std.process.Init) !void {
     defer res.deinit();
 
     if (res.args.help != 0) {
-        var stdio = std.Io.File.stdin().writer(io, &.{});
+        var stdio = std.Io.File.stdout().writer(io, &.{});
         try stdio.interface.print("{s}", .{help});
         return;
     }
@@ -119,14 +120,26 @@ pub fn main(init: std.process.Init) !void {
     var runtime = try SharedRuntime.init(gpa, std.heap.page_allocator, main_file);
     defer runtime.deinit();
 
+    const cores = res.args.threads orelse DEFAULT_CORES_NUM;
+    const growing = cores > 1 and BuildConfig.multi_heap == .work_stealing;
+    const default_size: usize = if (growing) 2048 else 1024;
+    const initial = res.args.@"heap-size" orelse default_size;
     const vm_cfg: VM.Config = .{
-        .heap_size = res.args.@"heap-size" orelse DEFAULT_HEAP_SIZE,
-        .cores_num = res.args.threads orelse DEFAULT_CORES_NUM,
+        .memory = .{
+            .initial_heap_size = initial,
+            .max_heap_size = res.args.@"max-heap-size",
+            .region_size = res.args.@"region-size" orelse initial,
+        },
+        .cores_num = cores,
         .warmup = res.args.warmup != 0,
     };
 
     var vm_profiler: Profiler = .init(&runtime, profiling_window, export_path);
     defer vm_profiler.deinit();
+
+    if (SharedRuntime.Metrics.enabled) {
+        vm_profiler.quiet = init.environ_map.contains("BANCAI_QUIET_PROFILE");
+    }
 
     var vm = VM.init(&runtime, vm_cfg, &vm_profiler) catch |err| {
         std.log.err("Couldn't run on {} thread(s): {s}", .{ vm_cfg.cores_num, @errorName(err) });
