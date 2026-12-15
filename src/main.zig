@@ -15,7 +15,7 @@ const export_results = if (Profiler.any_analysis) "--export-csv-dir <str>       
 
 const help =
     \\-h, --help                     Display this help and exit.
-    \\-t, --threads <usize>          Specify number of threads to be run on. Profiling supports only 1. Default: 1
+    \\-t, --threads <usize>          Specify number of threads to be run on. Default: 1
     \\-m, --heap-size <usize>        Entries per heap (growing: 2048, fixed: 1024).
     \\    --max-heap-size <usize>    Work-stealing limit per heap (default: unlimited).
     \\    --region-size <usize>      Work-stealing growth step (default: initial size).
@@ -136,6 +136,10 @@ pub fn main(init: std.process.Init) !void {
 
     var vm_profiler: Profiler = .init(&runtime, profiling_window, export_path);
     defer vm_profiler.deinit();
+
+    if (SharedRuntime.Metrics.enabled) {
+        vm_profiler.quiet = init.environ_map.contains("BANCAI_QUIET_PROFILE");
+    }
 
     var vm = VM.init(&runtime, vm_cfg, &vm_profiler) catch |err| {
         std.log.err("Couldn't run on {} thread(s): {s}", .{ vm_cfg.cores_num, @errorName(err) });

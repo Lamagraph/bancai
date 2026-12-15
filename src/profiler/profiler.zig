@@ -21,6 +21,7 @@ const Agent = Types.Agent;
 const Name = Types.Name;
 const AgentCount = Memory.AgentCount;
 
+const time_statements = Config.debug_printing.benchmark or Metrics.enabled;
 pub const profile_memory = Config.heap == .basic and
     Config.debug_printing.benchmark and
     Config.debug_printing.print_memory_usage;
@@ -33,7 +34,7 @@ profiling_cnt: u64,
 stmt_cnt: u32,
 
 current_statement: Statement,
-timer: Timer,
+statement_timer: Timer,
 
 exporter: ?Exporter,
 
@@ -310,26 +311,36 @@ pub fn endProgram(self: *Self) void {
     }
 }
 
-pub fn startInteraction(self: *Self, interaction: Interaction) void {
+pub fn startStatement(self: *Self, interaction: Interaction) void {
     self.current_statement = .{
         .interaction = interaction,
         .id = self.stmt_cnt,
         .duration = null,
-        .profiling_invocations = null,
+        .profiling_invocations = if (profile_memory) .empty else null,
     };
-    if (profile_memory) {
-        self.current_statement.profiling_invocations = .empty;
-    }
-    if (Config.debug_printing.benchmark) {
-        self.timer.start();
+
+    if (time_statements) {
+        self.statement_timer.start();
     }
 }
 
-pub fn endInteraction(self: *Self, ctx: Context) void {
-    if (Config.debug_printing.benchmark) {
-        self.current_statement.duration = self.timer.stop();
+pub fn stopStatementTimer(self: *Self) void {
+    if (!time_statements) {
+        return;
     }
 
+    const duration = self.statement_timer.stop();
+
+    if (Metrics.enabled) {
+        self.statement_metrics.vm.elapsed_ns = @intCast(duration.toNanoseconds());
+    }
+
+    if (Config.debug_printing.benchmark) {
+        self.current_statement.duration = duration;
+    }
+}
+
+pub fn endStatement(self: *Self, ctx: Context) void {
     // The last interaction may have already collected it on a profiling window boundary.
     const invocations = self.current_statement.profiling_invocations;
     const already_collected = if (invocations) |list|
@@ -345,10 +356,12 @@ pub fn endInteraction(self: *Self, ctx: Context) void {
 
     self.analyzeStatement(self.current_statement, ctx);
 
+    if (Metrics.enabled) {
+        self.recordStatementMetrics();
+    }
+
     self.current_statement.reset(self.runtime.gpa);
-
     self.resetInteractions();
-
     self.stmt_cnt += 1;
 }
 
@@ -438,7 +451,7 @@ pub fn init(runtime: *const Runtime, profiling_window: ?u64, export_path: ?[]con
         } else null,
         .current_statement = undefined,
         .runtime = runtime,
-        .timer = .init(runtime.io),
+        .statement_timer = .init(runtime.io),
         .quiet = if (Metrics.enabled) false else {},
     };
 }
