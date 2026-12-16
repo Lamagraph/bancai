@@ -122,8 +122,8 @@ test "a worker cannot steal from itself" {
     var agents: [2]Types.Agent = undefined;
     const worker = pool.getUser(0);
     try worker.push(.{
-        .lhs = (&agents[0]).asAgentRef(),
-        .rhs = (&agents[1]).asAgentRef(),
+        .lhs = agents[0].asAgentRef(),
+        .rhs = agents[1].asAgentRef(),
     });
 
     try testing.expect(pool.work_stealing.users[0].steal() == null);
@@ -142,8 +142,8 @@ test "pool teardown preserves borrowed queues" {
 
         try testing.expect(pool.users[0].fetchers.ptr == fetchers[0..].ptr);
         try pool.getUser(0).push(.{
-            .lhs = (&agents[0]).asAgentRef(),
-            .rhs = (&agents[1]).asAgentRef(),
+            .lhs = agents[0].asAgentRef(),
+            .rhs = agents[1].asAgentRef(),
         });
     }
 
@@ -158,14 +158,14 @@ test "the VM only fetches from slot zero" {
     var agents: [2]Types.Agent = undefined;
     const vm = pool.getVmUser();
     try pool.getUser(1).push(.{
-        .lhs = (&agents[1]).asAgentRef(),
-        .rhs = (&agents[0]).asAgentRef(),
+        .lhs = agents[1].asAgentRef(),
+        .rhs = agents[0].asAgentRef(),
     });
     try testing.expect(vm.fetch() == null);
 
     try pool.getUser(0).push(.{
-        .lhs = (&agents[0]).asAgentRef(),
-        .rhs = (&agents[1]).asAgentRef(),
+        .lhs = agents[0].asAgentRef(),
+        .rhs = agents[1].asAgentRef(),
     });
     try testing.expectEqual(&agents[0], vm.fetch().?.lhs.asPtr());
     try testing.expect(vm.fetch() == null);
@@ -179,12 +179,12 @@ test "a worker prefers local lazy work to urgent work at a peer" {
     var agents: [3]Types.Agent = undefined;
     const worker = pool.getUser(1);
     try worker.pushLazy(.{
-        .lhs = (&agents[0]).asAgentRef(),
-        .rhs = (&agents[2]).asAgentRef(),
+        .lhs = agents[0].asAgentRef(),
+        .rhs = agents[2].asAgentRef(),
     });
     try pool.getVmUser().pushUrgent(.{
-        .lhs = (&agents[1]).asAgentRef(),
-        .rhs = (&agents[2]).asAgentRef(),
+        .lhs = agents[1].asAgentRef(),
+        .rhs = agents[2].asAgentRef(),
     });
 
     try testing.expectEqual(&agents[0], worker.fetch().?.lhs.asPtr());
@@ -201,8 +201,8 @@ test "a worker drains every peer" {
     for ([_]usize{ 0, 2, 3 }) |index| {
         agents[index] = .{ .id = @intCast(index) };
         const eq = Equation{
-            .lhs = (&agents[index]).asAgentRef(),
-            .rhs = (&agents[1]).asAgentRef(),
+            .lhs = agents[index].asAgentRef(),
+            .rhs = agents[1].asAgentRef(),
         };
         for (0..3) |_| try pool.getUser(index).push(eq);
     }
@@ -223,13 +223,13 @@ test "failed insertion leaves existing work available to peers" {
     var agents: [3]Types.Agent = undefined;
     const user = pool.getUser(0);
     try user.push(.{
-        .lhs = (&agents[0]).asAgentRef(),
-        .rhs = (&agents[2]).asAgentRef(),
+        .lhs = agents[0].asAgentRef(),
+        .rhs = agents[2].asAgentRef(),
     });
     allocator.fail_index = allocator.alloc_index;
     try testing.expectError(error.OutOfMemory, user.pushUrgent(.{
-        .lhs = (&agents[1]).asAgentRef(),
-        .rhs = (&agents[2]).asAgentRef(),
+        .lhs = agents[1].asAgentRef(),
+        .rhs = agents[2].asAgentRef(),
     }));
 
     try testing.expect(pool.getUser(1).fetch().?.lhs.asPtr() == &agents[0]);
@@ -254,8 +254,8 @@ test "only one worker gets the last equation" {
     var agents: [2]Types.Agent = undefined;
     const owner = pool.getUser(0);
     try owner.push(.{
-        .lhs = (&agents[0]).asAgentRef(),
-        .rhs = (&agents[1]).asAgentRef(),
+        .lhs = agents[0].asAgentRef(),
+        .rhs = agents[1].asAgentRef(),
     });
 
     var peer: Worker = .{};
@@ -315,8 +315,8 @@ test "concurrent publication and stealing deliver every equation exactly once" {
 
     for (agents[0..initial]) |*agent| {
         try owner.push(.{
-            .lhs = (agent).asAgentRef(),
-            .rhs = (&agents[0]).asAgentRef(),
+            .lhs = agent.asAgentRef(),
+            .rhs = agents[0].asAgentRef(),
         });
     }
 
@@ -346,8 +346,8 @@ test "concurrent publication and stealing deliver every equation exactly once" {
         // Publish the remaining pairs while peers drain the first batch.
         for (agents[initial..]) |*agent| {
             try owner.push(.{
-                .lhs = (agent).asAgentRef(),
-                .rhs = (&agents[0]).asAgentRef(),
+                .lhs = agent.asAgentRef(),
+                .rhs = agents[0].asAgentRef(),
             });
         }
 

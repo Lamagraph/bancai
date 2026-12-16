@@ -335,8 +335,8 @@ test "Name: second arrival gets the parked value" {
     var n: Name = .empty;
 
     try std.testing.expect(n.load() == null);
-    try std.testing.expect(n.swap(.{ .agent = (&a).asAgentRef() }) == null);
-    try std.testing.expectEqual((&a).asAgentRef(), n.swap(.{ .agent = (&b).asAgentRef() }).?.agent);
+    try std.testing.expect(n.swap(.{ .agent = a.asAgentRef() }) == null);
+    try std.testing.expectEqual(a.asAgentRef(), n.swap(.{ .agent = b.asAgentRef() }).?.agent);
 }
 
 test "Name: arrivals are counted when enabled" {

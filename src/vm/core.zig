@@ -163,7 +163,7 @@ pub fn execInstructions(
                 ag.* = .{ .id = id };
                 c.registers[instruction.operand1] = .{ .agent = AgentRef.fromPtr(ag) };
             },
-            .mk_ptr_or_num => |agent_ref| {
+            .mk_agent_ref => |agent_ref| {
                 c.registers[instruction.operand1] = .{ .agent = agent_ref };
             },
             .put_into_port => |port_idx| {

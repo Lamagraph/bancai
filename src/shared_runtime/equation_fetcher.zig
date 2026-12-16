@@ -117,8 +117,8 @@ fn testStorageAllocation(gpa: std.mem.Allocator) !void {
 
     var agents: [2]Agent = undefined;
     const eq = Types.Equation{
-        .lhs = (&agents[0]).asAgentRef(),
-        .rhs = (&agents[1]).asAgentRef(),
+        .lhs = agents[0].asAgentRef(),
+        .rhs = agents[1].asAgentRef(),
     };
 
     for (0..4) |index| {
@@ -146,8 +146,8 @@ test "workers grow independent local queues concurrently" {
         fn run(self: *@This(), start: *std.Io.Event) void {
             start.waitUncancelable(std.testing.io);
             const eq = Types.Equation{
-                .lhs = (&self.agent).asAgentRef(),
-                .rhs = (&self.agent).asAgentRef(),
+                .lhs = self.agent.asAgentRef(),
+                .rhs = self.agent.asAgentRef(),
             };
 
             for (0..256) |_| {
