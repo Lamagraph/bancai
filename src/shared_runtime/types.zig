@@ -14,14 +14,87 @@ pub const Agent = struct {
     ports: Ports = undefined,
     pub const Id = u32;
     pub const Arity = u8;
+
+    pub fn asAgentRef(self: *Agent) AgentRef {
+        return AgentRef.fromPtr(self);
+    }
+};
+
+/// A structure for storing integer, float or pointer to Agent.
+/// Pointers are at least 4-byte aligned, so the lowest 2 bits are free to hold the tag:
+/// - `0b00` - `*Agent`
+/// - `(payload << 2) | 0b10` - `integer`
+/// - `(payload << 2) | 0b11` - `float`
+pub const AgentRef = struct {
+    raw: usize,
+
+    comptime {
+        if (@bitSizeOf(usize) != 64) {
+            @compileError("A 64-bit architecture is required.");
+        }
+        if (@alignOf(Agent) < 4) {
+            @compileError("Agent alignment must be at least 4 bytes.");
+        }
+    }
+
+    const int_tag_bits: usize = 0b10;
+    const float_tag_bits: usize = 0b11;
+    const tag_mask: usize = 0b11;
+
+    pub fn isNum(self: AgentRef) bool {
+        return (self.raw & 0b10 != 0);
+    }
+
+    pub fn fromPtr(ptr: *Agent) AgentRef {
+        return .{
+            .raw = @intFromPtr(ptr),
+        };
+    }
+    pub fn fromSpec(special: Special) AgentRef {
+        return switch (special) {
+            .integer => |num| fromInt(num),
+            .float => |num| fromFloat(num),
+        };
+    }
+
+    pub fn asPtr(self: AgentRef) *Agent {
+        std.debug.assert(!self.isNum());
+        return @ptrFromInt(self.raw);
+    }
+    pub fn asSpec(self: AgentRef) Special {
+        std.debug.assert(self.isNum());
+        return switch (self.raw & tag_mask) {
+            int_tag_bits => .{ .integer = asInt(self) },
+            float_tag_bits => .{ .float = asFloat(self) },
+            else => unreachable,
+        };
+    }
+
+    fn fromInt(num: i32) AgentRef {
+        const bits: u32 = @bitCast(num);
+        return .{ .raw = ((@as(usize, bits) << 2) | int_tag_bits) };
+    }
+    fn fromFloat(num: f32) AgentRef {
+        const bits: u32 = @bitCast(num);
+        return .{ .raw = ((@as(usize, bits) << 2) | float_tag_bits) };
+    }
+
+    fn asInt(self: AgentRef) i32 {
+        return @bitCast(@as(u32, @truncate(self.raw >> 2)));
+    }
+    fn asFloat(self: AgentRef) f32 {
+        return @bitCast(@as(u32, @truncate(self.raw >> 2)));
+    }
 };
 
 pub const Name = struct {
     /// Tagged pointer to the value parked on the name:
     ///   0          - empty, nothing parked yet
-    ///   ptr | 0b0  - *Agent
-    ///   ptr | 0b1  - *Name
-    /// Pointers are aligned, so the lowest bit is free to hold the tag.
+    ///   ptr | 0b00  - *Agent
+    ///   ptr | 0b01  - *Name
+    ///   (payload << 2) | 0b10 - integer
+    ///   (payload << 2) | 0b11 - float
+    /// Pointers are at least 4-byte aligned, so the lowest 2 bits are free to hold the tag.
     box: std.atomic.Value(usize),
     arrivals: if (count_arrivals) std.atomic.Value(u8) else void,
 
@@ -33,25 +106,25 @@ pub const Name = struct {
     const count_arrivals = Config.check_name_arrivals;
 
     const empty_box: usize = 0;
-    const name_tag_bit: usize = 0b1;
+    const name_tag_bits: usize = 0b01;
+    const tag_mask: usize = 0b11;
 
     comptime {
-        std.debug.assert(@alignOf(Agent) > name_tag_bit and @alignOf(Name) > name_tag_bit);
+        std.debug.assert(@alignOf(Agent) > name_tag_bits and @alignOf(Name) > name_tag_bits);
         std.debug.assert(count_arrivals or @sizeOf(Name) == @sizeOf(usize));
     }
 
     fn encode(val: Value) usize {
         return switch (val) {
-            .agent => |agent| @intFromPtr(agent),
-            .name => |name| @intFromPtr(name) | name_tag_bit,
-            .special => unreachable,
+            .agent => |agent| agent.raw,
+            .name => |name| @intFromPtr(name) | name_tag_bits,
         };
     }
 
     fn decode(word: usize) ?Value {
         if (word == empty_box) return null;
-        if (word & name_tag_bit != 0) return .{ .name = @ptrFromInt(word & ~name_tag_bit) };
-        return .{ .agent = @ptrFromInt(word) };
+        if (word & tag_mask == name_tag_bits) return .{ .name = @ptrFromInt(word & ~name_tag_bits) };
+        return .{ .agent = .{ .raw = word } };
     }
 
     pub fn assertArrival(name: *Name) void {
@@ -71,13 +144,12 @@ pub const Name = struct {
     /// This function is used to check if the name chain
     /// contains an agent at the end or not
     /// without changing the chain
-    pub fn unwind(name: *const Name) ?*Agent {
+    pub fn unwind(name: *const Name) ?AgentRef {
         var node = name;
         while (node.load()) |val| {
             switch (val) {
                 .name => |next| node = next,
                 .agent => |agent| return agent,
-                .special => unreachable,
             }
         }
         return null;
@@ -180,16 +252,12 @@ pub const Special = union(enum) {
 
 pub const Value = union(enum) {
     name: *Name,
-    agent: *Agent,
+    agent: AgentRef,
 
-    // specials are special in the fact that they can not interact directly
-    special: Special,
-
-    pub fn getAgent(val: Value) ?*Agent {
+    pub fn getAgent(val: Value) ?AgentRef {
         return switch (val) {
             .name => |name| name.unwind(),
-            .agent => |agent| agent,
-            else => unreachable,
+            .agent => |agent_ref| agent_ref,
         };
     }
 
@@ -216,8 +284,8 @@ pub const EquationUnnormalized = struct {
 };
 
 pub const Equation = struct {
-    lhs: *Agent,
-    rhs: *Agent,
+    lhs: AgentRef,
+    rhs: AgentRef,
 };
 
 test "resolving a name chain returns the agent and frees both names" {
@@ -231,14 +299,15 @@ test "resolving a name chain returns the agent and frees both names" {
     const b = try name_heap.allocOne();
     var target: Agent = .{ .id = 0 };
     const agent = &target;
+    const agent_ref = agent.asAgentRef();
     a.* = .empty;
     b.* = .empty;
     try std.testing.expect(a.swap(.{ .name = b }) == null);
-    try std.testing.expect(b.swap(.{ .agent = agent }) == null);
-    try std.testing.expectEqual(agent, a.unwind().?);
+    try std.testing.expect(b.swap(.{ .agent = agent_ref }) == null);
+    try std.testing.expectEqual(agent_ref, a.unwind().?);
 
     const resolved = (Value{ .name = a }).resolve(name_heap);
-    try std.testing.expectEqual(agent, resolved.agent);
+    try std.testing.expectEqual(agent_ref, resolved.agent);
 
     // Resolving the chain must release both slots in this two-name heap.
     const c = try name_heap.allocOne();
@@ -266,8 +335,8 @@ test "Name: second arrival gets the parked value" {
     var n: Name = .empty;
 
     try std.testing.expect(n.load() == null);
-    try std.testing.expect(n.swap(.{ .agent = &a }) == null);
-    try std.testing.expectEqual(&a, n.swap(.{ .agent = &b }).?.agent);
+    try std.testing.expect(n.swap(.{ .agent = a.asAgentRef() }) == null);
+    try std.testing.expectEqual(a.asAgentRef(), n.swap(.{ .agent = b.asAgentRef() }).?.agent);
 }
 
 test "Name: arrivals are counted when enabled" {
@@ -277,4 +346,19 @@ test "Name: arrivals are counted when enabled" {
     n.assertArrival();
     n.assertArrival();
     try std.testing.expectEqual(2, n.arrivals.load(.monotonic));
+}
+
+test "AgentRef: decode and encode ptr returns same ptr" {
+    var a: Agent = .{ .id = 0 };
+    const ptr_a = &a;
+    const agent_ref = ptr_a.asAgentRef();
+
+    try std.testing.expectEqual(ptr_a, agent_ref.asPtr());
+}
+
+test "AgentRef: decode and encode Special returns same Special" {
+    const a: Special = .{ .integer = 1 };
+    const agent_ref = AgentRef.fromSpec(a);
+
+    try std.testing.expectEqual(a, agent_ref.asSpec());
 }

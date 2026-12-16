@@ -11,6 +11,7 @@ const Runtime = @import("shared_runtime");
 const Memory = Runtime.Memory;
 const Types = Runtime.Types;
 const Agent = Types.Agent;
+const AgentRef = Types.AgentRef;
 const Value = Types.Value;
 const Name = Types.Name;
 const Special = Types.Special;
@@ -157,15 +158,11 @@ pub fn init(runtime: *Runtime, cfg: Config, profiler: *Profiler) !Self {
     };
 }
 
-fn objToValueNumber(agent_heap: Memory.Heap(Agent), num: AST.Object) !Value {
+fn objToValueNumber(num: AST.Object) !Value {
     const numtype = try Special.parse(num.name);
-    const agent_id = Builtin.BuiltinNameMap.get(Builtin.number_builtin_ident).?;
-    const agent = try agent_heap.allocOne();
+    const agent_ref = AgentRef.fromSpec(numtype);
 
-    agent.* = .{ .id = agent_id };
-    agent.ports[0] = Value{ .special = numtype };
-
-    return .{ .agent = agent };
+    return .{ .agent = agent_ref };
 }
 
 fn objToValueAgent(self: *Self, obj: AST.Object) anyerror!Value {
@@ -183,7 +180,8 @@ fn objToValueAgent(self: *Self, obj: AST.Object) anyerror!Value {
         }
     }
 
-    return Value{ .agent = agent };
+    const agent_ref = AgentRef.fromPtr(agent);
+    return Value{ .agent = agent_ref };
 }
 
 fn objToValueName(self: *Self, obj: AST.Object) !Value {
@@ -201,7 +199,7 @@ fn objToValue(
 ) anyerror!Value {
     if (obj.isNumber()) {
         const num = obj.portlist.?[0].val;
-        return objToValueNumber(self.global_ctx.agent_heap, num);
+        return objToValueNumber(num);
     }
 
     if (obj.portlist != null) {
@@ -300,8 +298,8 @@ inline fn prepareActivePair(self: *Self, ap: AST.ActivePair) !?Profiler.Interact
     try self.global_ctx.pushNormalizedEquation(normalized);
 
     return .{
-        .lhs = normalized.lhs.id,
-        .rhs = normalized.rhs.id,
+        .lhs = if (normalized.lhs.isNum()) Builtin.number_id else normalized.lhs.asPtr().id,
+        .rhs = if (normalized.rhs.isNum()) Builtin.number_id else normalized.rhs.asPtr().id,
     };
 }
 
@@ -538,8 +536,8 @@ test "success on the last scan resets the budget without another assignment" {
 
     for (0..2) |_| {
         const eraser = try vm.main_core.createAgent(eraser_id);
-        const number = try vm.main_core.createNumberAgent(.{ .integer = 1 });
-        try vm.global_ctx.pushNormalizedEquation(.{ .lhs = eraser, .rhs = number });
+        const number = AgentRef.fromSpec(.{ .integer = 1 });
+        try vm.global_ctx.pushNormalizedEquation(.{ .lhs = AgentRef.fromPtr(eraser), .rhs = number });
     }
 
     // One assignment covers two successful budgets and one empty budget.

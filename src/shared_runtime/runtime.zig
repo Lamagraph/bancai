@@ -48,11 +48,6 @@ pub const IdCountingHashMap = struct {
         };
     }
 
-    pub fn isNumber(self: *const IdCountingHashMap, id: Agent.Id) bool {
-        _ = self;
-        return id == Builtin.BuiltinNameMap.get(Builtin.number_builtin_ident).?;
-    }
-
     pub fn findKey(self: *const IdCountingHashMap, val: Agent.Id) ?[]const u8 {
         var iterator = self.map.iterator();
         while (iterator.next()) |kv| {
@@ -77,7 +72,10 @@ pub const IdCountingHashMap = struct {
 };
 
 pub fn getAgentName(self: *const Self, agent_id: Agent.Id) ?[]const u8 {
-    return self.agent_id_map.findKey(agent_id);
+    return if (agent_id != 0)
+        self.agent_id_map.findKey(agent_id)
+    else
+        Builtin.number_builtin_ident;
 }
 
 pub const ArityMap = struct {

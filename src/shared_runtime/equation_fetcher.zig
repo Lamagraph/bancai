@@ -116,7 +116,10 @@ fn testStorageAllocation(gpa: std.mem.Allocator) !void {
     defer storage.deinit(gpa);
 
     var agents: [2]Agent = undefined;
-    const eq = Types.Equation{ .lhs = &agents[0], .rhs = &agents[1] };
+    const eq = Types.Equation{
+        .lhs = agents[0].asAgentRef(),
+        .rhs = agents[1].asAgentRef(),
+    };
 
     for (0..4) |index| {
         const user = storage.getUser(index);
@@ -142,7 +145,10 @@ test "workers grow independent local queues concurrently" {
 
         fn run(self: *@This(), start: *std.Io.Event) void {
             start.waitUncancelable(std.testing.io);
-            const eq = Types.Equation{ .lhs = &self.agent, .rhs = &self.agent };
+            const eq = Types.Equation{
+                .lhs = self.agent.asAgentRef(),
+                .rhs = self.agent.asAgentRef(),
+            };
 
             for (0..256) |_| {
                 self.user.push(eq) catch |err| {
@@ -173,7 +179,7 @@ test "workers grow independent local queues concurrently" {
     for (storage.fetchers, agents) |queue, agent| {
         for (0..256) |_| {
             const eq = queue.fetch() orelse return error.MissingEquation;
-            try std.testing.expectEqual(agent, eq.lhs);
+            try std.testing.expectEqual(agent, eq.lhs.asPtr());
         }
 
         try std.testing.expect(queue.fetch() == null);
