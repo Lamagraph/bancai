@@ -318,6 +318,8 @@ pub fn dupCopy(c: *Core, _self: AgentRef, agent_ref: AgentRef) BuiltinAgentError
 }
 
 pub fn tuple(c: *Core, _self: AgentRef, _other: AgentRef) BuiltinAgentError!void {
+    if (_other.isNum()) return BuiltinAgentError.NoRuleSpecified;
+
     const self = _self.asPtr();
     const other = _other.asPtr();
     if (self.id != other.id) {
