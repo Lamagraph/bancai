@@ -1,0 +1,4 @@
+Syntax error on line 1 index 1: Expected statement, found token: #num
+
+#num(a) ~ 1;
+^~~~
