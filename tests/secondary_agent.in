@@ -1,0 +1,13 @@
+// A ready agent must reach the same rule as one arriving on a name.
+AddRev(r, n) >< Pair(x, y) => r ~ Triple(n, x, y);
+AddRev(r, n) >< Z() => r ~ n;
+
+Add(ready, Pair(2, Box(7))) ~ 1;
+ready;
+
+Add(late, p) ~ 1;
+p ~ Pair(2, Box(7));
+late;
+
+Add(zero, Z()) ~ 42;
+zero;

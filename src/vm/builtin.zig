@@ -368,12 +368,7 @@ pub fn number(c: *Core, self: AgentRef, _other: AgentRef) BuiltinAgentError!void
                 .name => return null,
                 .agent => |agent_ref| {
                     if (agent_ref.isNum()) return agent_ref.asSpec();
-                    const agent = agent_ref.asPtr();
-                    const result = getSecondValue(&agent.ports[0], _c);
-                    if (result != null) {
-                        _c.local_ctx.freeOneAgent(agent);
-                    }
-                    return result;
+                    return null;
                 },
             }
         }
