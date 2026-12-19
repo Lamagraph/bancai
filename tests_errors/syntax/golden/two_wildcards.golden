@@ -1,0 +1,4 @@
+Syntax error on line 1 index 6: Expected agent, found name y
+
+x >< y => x ~ y;
+     ^
