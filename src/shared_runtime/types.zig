@@ -5,7 +5,7 @@ const Config = @import("config");
 
 const memory = @import("memory.zig");
 
-const number_of_ports = 10;
+pub const number_of_ports = 10;
 
 pub const Ports = [number_of_ports]Value;
 
