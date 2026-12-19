@@ -118,8 +118,8 @@ pub fn evalEquation(c: *Core, eq: Equation) !void {
     var lagent = eq.lhs;
     var ragent = eq.rhs;
 
-    const l_id = if (lagent.isNum()) 0 else lagent.asPtr().id;
-    const r_id = if (ragent.isNum()) 0 else ragent.asPtr().id;
+    const l_id = lagent.getId();
+    const r_id = ragent.getId();
 
     // TODO (KoGora): perf analysis
     if (Config.debug_printing.print_interactions) {

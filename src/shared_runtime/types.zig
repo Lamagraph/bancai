@@ -14,6 +14,7 @@ pub const Agent = struct {
     ports: Ports = undefined,
     pub const Id = u32;
     pub const Arity = u8;
+    pub const number_id: Id = 0;
 
     pub fn asAgentRef(self: *Agent) AgentRef {
         return AgentRef.fromPtr(self);
@@ -43,6 +44,10 @@ pub const AgentRef = struct {
 
     pub fn isNum(self: AgentRef) bool {
         return (self.raw & 0b10 != 0);
+    }
+
+    pub fn getId(self: AgentRef) Agent.Id {
+        return if (self.isNum()) Agent.number_id else self.asPtr().id;
     }
 
     pub fn fromPtr(ptr: *Agent) AgentRef {
