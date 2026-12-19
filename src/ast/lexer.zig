@@ -65,7 +65,8 @@ pub const Token = struct {
 
         pub fn lexeme(tag: Tag) ?[]const u8 {
             return switch (tag) {
-                .identifier, .eof, .string_literal, .numeric_literal, .invalid, .special_number => null,
+                .identifier, .eof, .string_literal, .numeric_literal, .invalid => null,
+                .special_number => "#num",
                 .keyword_free => "free",
                 .keyword_const => "const",
                 .keyword_use => "use",
