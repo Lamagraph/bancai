@@ -43,6 +43,7 @@ pub const Diagnostic = struct {
             second: TokenSlice,
         },
         unknown_name: TokenSlice,
+        unsupported_unary_operator: TokenSlice,
         agent_in_argument: TokenSlice,
         name_used_once: TokenSlice,
     };
@@ -50,6 +51,7 @@ pub const Diagnostic = struct {
     pub const HandledError = error{
         AgentInArgument,
         UnknownName,
+        UnsupportedUnaryOperator,
         NameUsedTwice,
         NameUsedOnce,
     };
@@ -58,6 +60,7 @@ pub const Diagnostic = struct {
         return switch (err) {
             HandledError.AgentInArgument,
             HandledError.UnknownName,
+            HandledError.UnsupportedUnaryOperator,
             HandledError.NameUsedTwice,
             HandledError.NameUsedOnce,
             => true,
@@ -159,6 +162,7 @@ pub const Diagnostic = struct {
         return switch (self.tag) {
             .name_used_twice => "Name used more than twice",
             .unknown_name => "Unknown name",
+            .unsupported_unary_operator => "Unsupported unary operator '!' in guard",
             .agent_in_argument => "Agent in the argument list",
             .name_used_once => "Unused name: name has only been used once",
         };
@@ -168,6 +172,7 @@ pub const Diagnostic = struct {
         return switch (self.tag) {
             .name_used_twice => "Names should be used exactly twice in one scope. Consider using duplicator agents (Dup2, Dup3, ...).",
             .unknown_name => "Check for typos.",
+            .unsupported_unary_operator => "Rewrite the guard without '!'.",
             .agent_in_argument =>
             \\What you're probably trying to do is nested pattern matching.
             \\Unfortunately it is either unimplemented or will never be implemented.
@@ -188,6 +193,7 @@ pub const Diagnostic = struct {
         defer lines.deinit();
         const start_token, const end_token, const connectedSlices: []const TokenSlice = switch (self.tag) {
             .unknown_name,
+            .unsupported_unary_operator,
             .agent_in_argument,
             .name_used_once,
             => |tslice| .{ tokens[tslice.start], tokens[tslice.end], &.{tslice} },

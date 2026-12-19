@@ -277,6 +277,7 @@ pub fn compileBinary(
 
 const ConditionError = error{
     UnknownName,
+    UnsupportedUnaryOperator,
 } || std.mem.Allocator.Error || std.fmt.ParseIntError;
 
 pub fn compileCondition(ctx: *Context, expr_node: *const AST.Node(AST.Expression)) ConditionError!CompileResult {
@@ -285,9 +286,12 @@ pub fn compileCondition(ctx: *Context, expr_node: *const AST.Node(AST.Expression
         .atom => |atom| {
             return try getPortReg(ctx, atom);
         },
-        .unary_op => |unary| {
-            _ = unary;
-            unreachable;
+        .unary_op => {
+            const start = expr_node.tslice.start;
+            ctx.diag.tag = .{
+                .unsupported_unary_operator = .{ .start = start, .end = start },
+            };
+            return error.UnsupportedUnaryOperator;
         },
         .binary_op => |binary| {
             return try compileBinary(ctx, expr_node, binary);
