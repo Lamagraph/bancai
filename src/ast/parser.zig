@@ -193,7 +193,10 @@ fn parseUnary(self: *Parser) !*Node(Expression) {
     const expr = try self.arena.create(Node(Expression));
     expr.tslice.start = @intCast(self.index);
     expr.val = switch (self.peek().tag) {
-        .exclamation_mark => Expression{ .unary_op = .{ .tag = .not, .item = try self.parseUnary() } },
+        .exclamation_mark => {
+            self.err = .expected_expression(self.peek());
+            return Error.ErrorDuringParsing;
+        },
         else => Expression{ .atom = try self.parseObject() },
     };
     expr.tslice.end = @intCast(self.index - 1);
