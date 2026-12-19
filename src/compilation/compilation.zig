@@ -229,3 +229,17 @@ pub const Diagnostic = struct {
         }
     }
 };
+
+test "condition traces format integer and floating-point constants" {
+    const gpa = std.testing.allocator;
+    const int = Condition.Instruction.put_constant(0, .{ .integer = 42 });
+    const float = Condition.Instruction.put_constant(1, .{ .float = 0.5 });
+
+    const int_text = try Condition.conditionSymbol(int, gpa);
+    defer gpa.free(int_text);
+    const float_text = try Condition.conditionSymbol(float, gpa);
+    defer gpa.free(float_text);
+
+    try std.testing.expectEqualStrings("put_constant: 42 -> 0", int_text);
+    try std.testing.expectEqualStrings("put_constant: 0.5 -> 1", float_text);
+}
