@@ -282,4 +282,9 @@ test "missing rules report numeric operands" {
         .lhs = number,
         .rhs = foo.asAgentRef(),
     }));
+
+    try std.testing.expectError(error.UnknownRule, evalEquation(&core, .{
+        .lhs = number,
+        .rhs = AgentRef.fromSpec(.{ .float = 0.5 }),
+    }));
 }

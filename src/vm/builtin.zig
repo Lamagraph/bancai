@@ -353,6 +353,8 @@ pub fn number(c: *Core, self: AgentRef, _other: AgentRef) BuiltinAgentError!void
     const first_id = adder_id;
     const last_id = div_rev_id;
 
+    if (_other.isNum()) return BuiltinAgentError.NoRuleSpecified;
+
     const other = _other.asPtr();
     if (other.id < first_id or other.id > last_id)
         return BuiltinAgentError.NoRuleSpecified;
