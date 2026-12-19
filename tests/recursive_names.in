@@ -1,5 +1,7 @@
 a ~ b;
+a;
 b ~ c;
+a;
 c ~ Hello(d);
 d ~ g;
 g ~ h;

@@ -161,16 +161,21 @@ pub fn getAgentSymbol(runtime: *const Runtime, gpa: std.mem.Allocator, agent_ref
 pub fn tryPrint(runtime: *const Runtime, gpa: std.mem.Allocator, val: Value) !void {
     var cur = val;
     var idx: u32 = 0;
-    while (cur == .name) : ({
-        cur = cur.name.load().?;
-        idx += 1;
-    }) {
+    var stdout = std.Io.File.stdout();
+    var writer = stdout.writerStreaming(runtime.io, &.{});
+
+    while (cur == .name) : (idx += 1) {
         Debug.log(.print_interactions, "(n)", .{});
 
         if (idx > max_cycle_length) {
             std.debug.print("{any} is cyclic\n", .{val.name.*});
             return;
         }
+
+        cur = cur.name.load() orelse {
+            try writer.interface.print("<NAME{}>\n", .{idx});
+            return;
+        };
     }
 
     const bytes = getAgentSymbol(runtime, gpa, cur.agent) catch |err| {
@@ -183,8 +188,6 @@ pub fn tryPrint(runtime: *const Runtime, gpa: std.mem.Allocator, val: Value) !vo
 
     defer gpa.free(bytes);
     const string = std.mem.sliceTo(bytes, 0);
-    var stdout = std.Io.File.stdout();
-    var writer = stdout.writerStreaming(runtime.io, &.{});
     try writer.interface.print("{s}\n", .{string});
 }
 
