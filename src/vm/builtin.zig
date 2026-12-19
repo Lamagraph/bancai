@@ -449,7 +449,8 @@ pub fn make_random_list(c: *Core, _self: AgentRef, other: AgentRef) BuiltinAgent
     };
 
     var node = lst;
-    for (1..@as(usize, @intCast(num))) |_| {
+
+    for (1..@as(usize, @intCast(@max(num, 1)))) |_| {
         var new_node = try c.createAgent(BuiltinNameMap.get("Cons").?);
         new_node.ports[0] = Value{ .agent = AgentRef.fromSpec(Special{ .integer = rand.intRangeAtMost(i32, -10000, 10000) }) };
         node.ports[1] = Value{ .agent = AgentRef.fromPtr(new_node) };
