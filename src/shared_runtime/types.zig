@@ -193,9 +193,10 @@ pub const Special = union(enum) {
             return .{ .float = self.coerceFloat() * other.coerceFloat() };
         }
     }
-    pub fn div(self: Special, other: Special) Special {
+    pub fn div(self: Special, other: Special) error{ DivisionByZero, Overflow }!Special {
         if (self == .integer and other == .integer) {
-            return .{ .integer = @divFloor(self.integer, other.integer) };
+            const quotient = try std.math.divFloor(i32, self.integer, other.integer);
+            return .{ .integer = quotient };
         } else {
             return .{ .float = self.coerceFloat() / other.coerceFloat() };
         }
@@ -366,4 +367,14 @@ test "AgentRef: decode and encode Special returns same Special" {
     const agent_ref = AgentRef.fromSpec(a);
 
     try std.testing.expectEqual(a, agent_ref.asSpec());
+}
+
+test "integer division reports invalid operations and rounds toward negative infinity" {
+    const min: Special = .{ .integer = std.math.minInt(i32) };
+    const negative: Special = .{ .integer = -5 };
+
+    try std.testing.expectError(error.DivisionByZero, min.div(.{ .integer = 0 }));
+    try std.testing.expectError(error.Overflow, min.div(.{ .integer = -1 }));
+    const result = try negative.div(.{ .integer = 2 });
+    try std.testing.expectEqual(@as(i32, -3), result.integer);
 }
