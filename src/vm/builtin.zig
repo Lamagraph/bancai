@@ -31,7 +31,7 @@ const BuiltinAgent = struct {
     impl: BuiltinSignature,
 };
 
-pub const number_id: Agent.Id = 0;
+pub const number_id = Agent.number_id;
 
 pub const BuiltinNameMap = comptime_init: {
     var kvs: [builtin_agents.len + 1]struct { []const u8, Agent.Id } = undefined;
@@ -318,14 +318,15 @@ pub fn dupCopy(c: *Core, _self: AgentRef, agent_ref: AgentRef) BuiltinAgentError
 }
 
 pub fn tuple(c: *Core, _self: AgentRef, _other: AgentRef) BuiltinAgentError!void {
+    const id = _self.getId();
+
+    if (id != _other.getId()) return BuiltinAgentError.NoRuleSpecified;
+
     const self = _self.asPtr();
-    const other = _other.asPtr();
-    if (self.id != other.id) {
-        return BuiltinAgentError.NoRuleSpecified;
-    }
     defer c.local_ctx.freeOneAgent(self);
+    const other = _other.asPtr();
     defer c.local_ctx.freeOneAgent(other);
-    const arity = c.runtime.agent_arities.arityOf(self.id);
+    const arity = c.runtime.agent_arities.arityOf(id);
 
     for (0..arity) |port_idx| {
         const eq = EquationUnnormalized{
@@ -350,11 +351,12 @@ pub fn number(c: *Core, self: AgentRef, _other: AgentRef) BuiltinAgentError!void
 
     const first_id = adder_id;
     const last_id = div_rev_id;
+    const other_id = _other.getId();
 
-    const other = _other.asPtr();
-    if (other.id < first_id or other.id > last_id)
+    if (other_id < first_id or other_id > last_id)
         return BuiltinAgentError.NoRuleSpecified;
 
+    const other = _other.asPtr();
     const self_special = self.asSpec();
 
     const getSecondValue = struct {
@@ -379,7 +381,7 @@ pub fn number(c: *Core, self: AgentRef, _other: AgentRef) BuiltinAgentError!void
         // We switch places: self with secondary argument port. But we do need to use a reversed
         // agent, because of div and sub.
 
-        if (other.id < first_id + rev_diff) {
+        if (other_id < first_id + rev_diff) {
             other.id += rev_diff;
         } else {
             other.id -= rev_diff;
@@ -396,7 +398,7 @@ pub fn number(c: *Core, self: AgentRef, _other: AgentRef) BuiltinAgentError!void
     };
     defer c.local_ctx.freeOneAgent(other);
 
-    const ret = switch (other.id) {
+    const ret = switch (other_id) {
         adder_id => Special.add(sv, self_special),
         mult_id => Special.mul(sv, self_special),
         div_id => Special.div(sv, self_special),
