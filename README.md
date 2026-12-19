@@ -28,6 +28,31 @@ $ zig build run -- -f ./tests/sorting.in
 
 Note that this will compile in debug mode. For release mode use `-Doptimize=ReleaseFast`.
 
+### Worker-local memory
+
+Multithreaded runs default to `-Dfetcher=work_stealing` and
+`-Dmulti_heap=work_stealing`. Each worker has its own equation queues and
+local caches for agents and names. Workers can steal equations and blocks
+of free entries from each other.
+
+```sh
+zig build run -- -t 4 -f tests/sorting.in
+```
+
+The two modes can be changed independently. Use `-Dfetcher=shared` for one
+set of queues or `-Dmulti_heap=shared` for one shared heap per value type.
+
+With work-stealing heaps, `-m` sets the initial capacity of **each** heap
+in entries. It defaults to 2048. Each heap grows by `--region-size` entries
+(defaulting to `-m`) up to `--max-heap-size` if supplied. Single-threaded runs
+and `-Dmulti_heap=shared` use a fixed capacity of `-m` (default 1024).
+
+The default `-Dblock_size=8` and `-Dprivate_capacity=2` reserve 23 entries
+per worker in each heap at startup. Size `-m` for at least that many entries
+per worker. Set `-Dstealable_capacity=0` to keep all freed entries local.
+Setting `-Dsteal_attempts=0` skips only the initial peer search. With stealing
+enabled, workers still check all peers if the shared pool runs out of memory.
+
 ## Example
 
 Sum a list with two rules:
