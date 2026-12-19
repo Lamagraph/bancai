@@ -90,6 +90,10 @@ pub const builtin_agents = [_]BuiltinAgent{
     .{ .name = "Tuple4", .arity = 4, .impl = tuple },
     .{ .name = "Tuple5", .arity = 5, .impl = tuple },
     .{ .name = "Tuple6", .arity = 6, .impl = tuple },
+    .{ .name = "Tuple7", .arity = 7, .impl = tuple },
+    .{ .name = "Tuple8", .arity = 8, .impl = tuple },
+    .{ .name = "Tuple9", .arity = 9, .impl = tuple },
+    .{ .name = "Tuple10", .arity = 10, .impl = tuple },
 
     // numbers
     .{ .name = "Add", .arity = 2, .impl = unbuiltin },
