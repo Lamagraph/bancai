@@ -124,8 +124,8 @@ pub fn evalEquation(c: *Core, eq: Equation) !void {
     // TODO (KoGora): perf analysis
     if (Config.debug_printing.print_interactions) {
         std.debug.print("{s} ~ {s}\n", .{
-            c.runtime.agent_id_map.findKey(l_id).?,
-            c.runtime.agent_id_map.findKey(r_id).?,
+            c.runtime.getAgentName(l_id).?,
+            c.runtime.getAgentName(r_id).?,
         });
     }
 
@@ -178,8 +178,8 @@ pub fn evalEquation(c: *Core, eq: Equation) !void {
             }
 
             std.debug.print("Unknown rule {s} - {s}\n", .{
-                c.runtime.agent_id_map.findKey(l_id).?,
-                c.runtime.agent_id_map.findKey(r_id).?,
+                c.runtime.getAgentName(l_id).?,
+                c.runtime.getAgentName(r_id).?,
             });
         }
 
