@@ -1,0 +1,11 @@
+MakeRandomList(empty) ~ 0;
+empty;
+
+Sub(negative, 0) ~ 1;
+MakeRandomList(short) ~ negative;
+short;
+
+Tail(r) >< Cons(x, xs) => Eraser() ~ x, r ~ xs;
+MakeRandomList(single) ~ 1;
+Tail(rest) ~ single;
+rest;

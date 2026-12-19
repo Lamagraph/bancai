@@ -82,6 +82,8 @@ pub const ArityMap = struct {
     map: std.AutoHashMap(Agent.Id, Agent.Arity),
 
     pub fn get(self: *ArityMap, id: Agent.Id, port_count: usize) !Agent.Arity {
+        if (port_count > @typeInfo(Types.Ports).array.len) return error.ArityMismatch;
+
         if (self.map.get(id)) |arity| {
             if (arity != @as(u8, @intCast(port_count))) {
                 return error.ArityMismatch;
@@ -110,6 +112,18 @@ pub const ArityMap = struct {
         };
     }
 };
+
+test "arity must fit the agent ports before registration or narrowing" {
+    var arities = try ArityMap.init(std.testing.allocator);
+    defer arities.map.deinit();
+    const id = Builtin.user_agent_id_start;
+    const capacity = @typeInfo(Types.Ports).array.len;
+
+    try std.testing.expectError(error.ArityMismatch, arities.get(id, capacity + 1));
+    try std.testing.expect(!arities.map.contains(id));
+    try std.testing.expectEqual(capacity, try arities.get(id, capacity));
+    try std.testing.expectError(error.ArityMismatch, arities.get(id, 256 + capacity));
+}
 
 pub const RuleSearchResult = struct {
     rules: []ConditionedRule,

@@ -124,8 +124,8 @@ pub fn evalEquation(c: *Core, eq: Equation) !void {
     // TODO (KoGora): perf analysis
     if (Config.debug_printing.print_interactions) {
         std.debug.print("{s} ~ {s}\n", .{
-            c.runtime.agent_id_map.findKey(l_id).?,
-            c.runtime.agent_id_map.findKey(r_id).?,
+            c.runtime.getAgentName(l_id).?,
+            c.runtime.getAgentName(r_id).?,
         });
     }
 
@@ -178,8 +178,8 @@ pub fn evalEquation(c: *Core, eq: Equation) !void {
             }
 
             std.debug.print("Unknown rule {s} - {s}\n", .{
-                c.runtime.agent_id_map.findKey(l_id).?,
-                c.runtime.agent_id_map.findKey(r_id).?,
+                c.runtime.getAgentName(l_id).?,
+                c.runtime.getAgentName(r_id).?,
             });
         }
 
@@ -210,19 +210,23 @@ pub fn evalEquation(c: *Core, eq: Equation) !void {
                     };
                     if (evaluated) {
                         try Core.execInstructions(c, conditioned.instructions, lagent, ragent, wildcarded);
-                        if (l_id != 0) {
+
+                        if (!lagent.isNum()) {
                             c.local_ctx.agent_heap.freeOne(lagent.asPtr());
                         }
-                        if (r_id == 0) return;
+
+                        if (ragent.isNum()) return;
                         if (!wildcarded) c.local_ctx.agent_heap.freeOne(ragent.asPtr());
                         return;
                     }
                 } else {
                     try Core.execInstructions(c, conditioned.instructions, lagent, ragent, wildcarded);
-                    if (l_id != 0) {
+
+                    if (!lagent.isNum()) {
                         c.local_ctx.agent_heap.freeOne(lagent.asPtr());
                     }
-                    if (r_id == 0) return;
+
+                    if (ragent.isNum()) return;
                     if (!wildcarded) c.local_ctx.agent_heap.freeOne(ragent.asPtr());
                     return;
                 }
@@ -242,4 +246,45 @@ pub fn evalEquation(c: *Core, eq: Equation) !void {
             continue :evaluation .wildcard_lhs;
         },
     }
+}
+
+test "missing rules report numeric operands" {
+    const gpa = std.testing.allocator;
+    var runtime = try Runtime.init(gpa, gpa, .{
+        .path = "test.in",
+        .contents = "",
+        .tokens = &.{},
+    });
+    defer runtime.deinit();
+
+    var agents = try Runtime.Memory.ObjPool(Agent).init(gpa, 1);
+    defer agents.deinit(gpa);
+    var names = try Runtime.Memory.ObjPool(Name).init(gpa, 1);
+    defer names.deinit(gpa);
+    var queue = Runtime.EquationFetcher.ThreeDeque.init(gpa);
+    defer queue.deinit();
+    var core = Core.init(.main, .singleThread, &runtime, null, .{
+        .agent_heap = agents.heap(),
+        .name_heap = names.heap(),
+        .equation_fetcher = queue.equationFetcher(),
+    }, null);
+
+    const number = AgentRef.fromSpec(.{ .integer = 42 });
+    const foo = try core.createAgent(try runtime.agent_id_map.get("Foo"));
+    defer core.local_ctx.freeOneAgent(foo);
+
+    try std.testing.expectError(error.UnknownRule, evalEquation(&core, .{
+        .lhs = foo.asAgentRef(),
+        .rhs = number,
+    }));
+
+    try std.testing.expectError(error.UnknownRule, evalEquation(&core, .{
+        .lhs = number,
+        .rhs = foo.asAgentRef(),
+    }));
+
+    try std.testing.expectError(error.UnknownRule, evalEquation(&core, .{
+        .lhs = number,
+        .rhs = AgentRef.fromSpec(.{ .float = 0.5 }),
+    }));
 }

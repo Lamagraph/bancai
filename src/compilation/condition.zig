@@ -336,6 +336,12 @@ pub fn conditionSymbol(instr: Instruction, gpa: std.mem.Allocator) ![]u8 {
         .apply_un => std.fmt.allocPrint(gpa, "unary: !{} -> {}", .{ instr.lhs, instr.result }),
         .get_result => std.fmt.allocPrint(gpa, "result: {}", .{instr.result}),
         .get_special => std.fmt.allocPrint(gpa, "get_special: {} -> {}", .{ instr.lhs, instr.result }),
-        .put_constant => |special| std.fmt.allocPrint(gpa, "put_constant: {} -> {}", .{ special.integer, instr.result }),
+        .put_constant => |special| switch (special) {
+            inline else => |value| std.fmt.allocPrint(
+                gpa,
+                "put_constant: {} -> {}",
+                .{ value, instr.result },
+            ),
+        },
     };
 }

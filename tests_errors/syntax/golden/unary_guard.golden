@@ -1,0 +1,4 @@
+Syntax error on line 2 index 3: Expected expression, found token: !
+
+| !(x == 0) => r ~ x
+  ^

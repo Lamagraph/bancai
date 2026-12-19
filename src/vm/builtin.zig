@@ -19,6 +19,8 @@ pub const BuiltinAgentError = error{
     ArityMismatch,
     NoRuleSpecified,
     BadSecondaryArgument,
+    DivisionByZero,
+    Overflow,
 } || std.mem.Allocator.Error;
 
 const BuiltinSignature = *const fn (*Core, AgentRef, AgentRef) BuiltinAgentError!void;
@@ -88,6 +90,10 @@ pub const builtin_agents = [_]BuiltinAgent{
     .{ .name = "Tuple4", .arity = 4, .impl = tuple },
     .{ .name = "Tuple5", .arity = 5, .impl = tuple },
     .{ .name = "Tuple6", .arity = 6, .impl = tuple },
+    .{ .name = "Tuple7", .arity = 7, .impl = tuple },
+    .{ .name = "Tuple8", .arity = 8, .impl = tuple },
+    .{ .name = "Tuple9", .arity = 9, .impl = tuple },
+    .{ .name = "Tuple10", .arity = 10, .impl = tuple },
 
     // numbers
     .{ .name = "Add", .arity = 2, .impl = unbuiltin },
@@ -318,6 +324,8 @@ pub fn dupCopy(c: *Core, _self: AgentRef, agent_ref: AgentRef) BuiltinAgentError
 }
 
 pub fn tuple(c: *Core, _self: AgentRef, _other: AgentRef) BuiltinAgentError!void {
+    if (_other.isNum()) return BuiltinAgentError.NoRuleSpecified;
+
     const self = _self.asPtr();
     const other = _other.asPtr();
     if (self.id != other.id) {
@@ -351,6 +359,8 @@ pub fn number(c: *Core, self: AgentRef, _other: AgentRef) BuiltinAgentError!void
     const first_id = adder_id;
     const last_id = div_rev_id;
 
+    if (_other.isNum()) return BuiltinAgentError.NoRuleSpecified;
+
     const other = _other.asPtr();
     if (other.id < first_id or other.id > last_id)
         return BuiltinAgentError.NoRuleSpecified;
@@ -364,12 +374,7 @@ pub fn number(c: *Core, self: AgentRef, _other: AgentRef) BuiltinAgentError!void
                 .name => return null,
                 .agent => |agent_ref| {
                     if (agent_ref.isNum()) return agent_ref.asSpec();
-                    const agent = agent_ref.asPtr();
-                    const result = getSecondValue(&agent.ports[0], _c);
-                    if (result != null) {
-                        _c.local_ctx.freeOneAgent(agent);
-                    }
-                    return result;
+                    return null;
                 },
             }
         }
@@ -397,14 +402,14 @@ pub fn number(c: *Core, self: AgentRef, _other: AgentRef) BuiltinAgentError!void
     defer c.local_ctx.freeOneAgent(other);
 
     const ret = switch (other.id) {
-        adder_id => Special.add(sv, self_special),
-        mult_id => Special.mul(sv, self_special),
-        div_id => Special.div(sv, self_special),
-        sub_id => Special.sub(sv, self_special),
-        adder_rev_id => Special.add(self_special, sv),
-        mult_rev_id => Special.mul(self_special, sv),
-        div_rev_id => Special.div(self_special, sv),
-        sub_rev_id => Special.sub(self_special, sv),
+        adder_id => try Special.add(sv, self_special),
+        mult_id => try Special.mul(sv, self_special),
+        div_id => try Special.div(sv, self_special),
+        sub_id => try Special.sub(sv, self_special),
+        adder_rev_id => try Special.add(self_special, sv),
+        mult_rev_id => try Special.mul(self_special, sv),
+        div_rev_id => try Special.div(self_special, sv),
+        sub_rev_id => try Special.sub(self_special, sv),
         else => unreachable,
     };
 
@@ -445,7 +450,8 @@ pub fn make_random_list(c: *Core, _self: AgentRef, other: AgentRef) BuiltinAgent
     };
 
     var node = lst;
-    for (1..@as(usize, @intCast(num))) |_| {
+
+    for (1..@as(usize, @intCast(@max(num, 1)))) |_| {
         var new_node = try c.createAgent(BuiltinNameMap.get("Cons").?);
         new_node.ports[0] = Value{ .agent = AgentRef.fromSpec(Special{ .integer = rand.intRangeAtMost(i32, -10000, 10000) }) };
         node.ports[1] = Value{ .agent = AgentRef.fromPtr(new_node) };
