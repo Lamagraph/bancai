@@ -19,6 +19,8 @@ pub const BuiltinAgentError = error{
     ArityMismatch,
     NoRuleSpecified,
     BadSecondaryArgument,
+    DivisionByZero,
+    Overflow,
 } || std.mem.Allocator.Error;
 
 const BuiltinSignature = *const fn (*Core, AgentRef, AgentRef) BuiltinAgentError!void;
@@ -398,11 +400,11 @@ pub fn number(c: *Core, self: AgentRef, _other: AgentRef) BuiltinAgentError!void
     const ret = switch (other.id) {
         adder_id => Special.add(sv, self_special),
         mult_id => Special.mul(sv, self_special),
-        div_id => Special.div(sv, self_special),
+        div_id => try Special.div(sv, self_special),
         sub_id => Special.sub(sv, self_special),
         adder_rev_id => Special.add(self_special, sv),
         mult_rev_id => Special.mul(self_special, sv),
-        div_rev_id => Special.div(self_special, sv),
+        div_rev_id => try Special.div(self_special, sv),
         sub_rev_id => Special.sub(self_special, sv),
         else => unreachable,
     };
