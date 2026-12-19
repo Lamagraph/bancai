@@ -84,6 +84,10 @@ pub const LocalCtx = struct {
         self.agent_heap.freeOne(elem);
     }
 
+    pub inline fn freeAgentRef(self: LocalCtx, ref: AgentRef) void {
+        if (!ref.isNum()) self.freeOneAgent(ref.asPtr());
+    }
+
     pub inline fn allocOneName(self: LocalCtx) !*Name {
         return self.name_heap.allocOne();
     }
