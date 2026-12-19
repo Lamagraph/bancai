@@ -1,0 +1,14 @@
+// Exceed the default heap capacity in both conditional and unconditional rules.
+Id(r) >< x => r ~ x;
+
+Loop(r) >< n
+| n > 0 =>
+    m << Sub(n, 1),
+    Id(Loop(r)) ~ m
+| otherwise => r ~ n;
+
+Loop(out) ~ 2048;
+out;
+
+0.5 ~ Id(f);
+f;

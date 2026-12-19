@@ -210,20 +210,18 @@ pub fn evalEquation(c: *Core, eq: Equation) !void {
                     };
                     if (evaluated) {
                         try Core.execInstructions(c, conditioned.instructions, lagent, ragent, wildcarded);
-                        if (l_id != 0) {
-                            c.local_ctx.agent_heap.freeOne(lagent.asPtr());
-                        }
-                        if (r_id == 0) return;
-                        if (!wildcarded) c.local_ctx.agent_heap.freeOne(ragent.asPtr());
+
+                        c.local_ctx.freeAgentRef(lagent);
+
+                        if (!wildcarded) c.local_ctx.freeAgentRef(ragent);
                         return;
                     }
                 } else {
                     try Core.execInstructions(c, conditioned.instructions, lagent, ragent, wildcarded);
-                    if (l_id != 0) {
-                        c.local_ctx.agent_heap.freeOne(lagent.asPtr());
-                    }
-                    if (r_id == 0) return;
-                    if (!wildcarded) c.local_ctx.agent_heap.freeOne(ragent.asPtr());
+
+                    c.local_ctx.freeAgentRef(lagent);
+
+                    if (!wildcarded) c.local_ctx.freeAgentRef(ragent);
                     return;
                 }
             }
