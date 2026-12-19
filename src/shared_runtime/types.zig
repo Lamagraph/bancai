@@ -167,23 +167,23 @@ pub const Special = union(enum) {
         }
     }
 
-    pub fn add(self: Special, other: Special) Special {
+    pub fn add(self: Special, other: Special) error{Overflow}!Special {
         if (self == .integer and other == .integer) {
-            return .{ .integer = self.integer + other.integer };
+            return .{ .integer = try std.math.add(i32, self.integer, other.integer) };
         } else {
             return .{ .float = self.coerceFloat() + other.coerceFloat() };
         }
     }
-    pub fn sub(self: Special, other: Special) Special {
+    pub fn sub(self: Special, other: Special) error{Overflow}!Special {
         if (self == .integer and other == .integer) {
-            return .{ .integer = self.integer - other.integer };
+            return .{ .integer = try std.math.sub(i32, self.integer, other.integer) };
         } else {
             return .{ .float = self.coerceFloat() - other.coerceFloat() };
         }
     }
-    pub fn mul(self: Special, other: Special) Special {
+    pub fn mul(self: Special, other: Special) error{Overflow}!Special {
         if (self == .integer and other == .integer) {
-            return .{ .integer = self.integer * other.integer };
+            return .{ .integer = try std.math.mul(i32, self.integer, other.integer) };
         } else {
             return .{ .float = self.coerceFloat() * other.coerceFloat() };
         }
@@ -372,4 +372,15 @@ test "integer division reports invalid operations and rounds toward negative inf
     try std.testing.expectError(error.Overflow, min.div(.{ .integer = -1 }));
     const result = try negative.div(.{ .integer = 2 });
     try std.testing.expectEqual(@as(i32, -3), result.integer);
+}
+
+test "integer arithmetic reports overflow at the i32 boundaries" {
+    const min: Special = .{ .integer = std.math.minInt(i32) };
+    const max: Special = .{ .integer = std.math.maxInt(i32) };
+    const one: Special = .{ .integer = 1 };
+
+    try std.testing.expectError(error.Overflow, max.add(one));
+    try std.testing.expectError(error.Overflow, min.sub(one));
+    try std.testing.expectError(error.Overflow, max.mul(.{ .integer = 2 }));
+    try std.testing.expectEqual(max, try max.mul(one));
 }
