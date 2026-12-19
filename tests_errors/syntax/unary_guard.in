@@ -1,0 +1,3 @@
+F(r) >< x
+| !(x == 0) => r ~ x
+| otherwise => r ~ x;

@@ -193,7 +193,10 @@ fn parseUnary(self: *Parser) !*Node(Expression) {
     const expr = try self.arena.create(Node(Expression));
     expr.tslice.start = @intCast(self.index);
     expr.val = switch (self.peek().tag) {
-        .exclamation_mark => Expression{ .unary_op = .{ .tag = .not, .item = try self.parseUnary() } },
+        .exclamation_mark => blk: {
+            _ = self.advance();
+            break :blk .{ .unary_op = .{ .tag = .not, .item = try self.parseUnary() } };
+        },
         else => Expression{ .atom = try self.parseObject() },
     };
     expr.tslice.end = @intCast(self.index - 1);
@@ -862,6 +865,24 @@ test "parsing an expression" {
     const sexpr = try toS_Expression(gpa, expr.val);
     defer gpa.free(sexpr);
     try std.testing.expectEqualSentinel(u8, 0, "(|| a (&& (== b c) d))", sexpr);
+}
+
+test "unary negation binds before comparison" {
+    const gpa = std.testing.allocator;
+    const tokens = try Lexer.tokenize(gpa, "!!x == 0 =>");
+    defer gpa.free(tokens);
+
+    var parser = try Parser.init(tokens, gpa, gpa);
+    defer parser.deinit(gpa);
+
+    const expr = try parser.parseExpression(0);
+    const comparison = expr.val.binary_op;
+    try std.testing.expectEqual(.eq, comparison.tag);
+    const outer = comparison.lhs.val.unary_op;
+    const inner = outer.item.val.unary_op;
+    try std.testing.expectEqual(.not, outer.tag);
+    try std.testing.expectEqual(.not, inner.tag);
+    try std.testing.expectEqualStrings("x", inner.item.val.atom.val.name);
 }
 
 test "rule with conditionals" {
