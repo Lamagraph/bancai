@@ -10,7 +10,7 @@ pub const number_of_ports = 10;
 pub const Ports = [number_of_ports]Value;
 
 pub const Agent = struct {
-    id: Id,
+    id: Id align(@alignOf(Ports)),
     ports: Ports = undefined,
     pub const Id = u32;
     pub const Arity = u8;
