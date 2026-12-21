@@ -16,8 +16,12 @@ pub fn link(name_heap: Memory.Heap(Name), lhs: Value, rhs: Value) ?Equation {
     var x = lhs;
     var y = rhs;
     while (true) {
-        if (x != .name) std.mem.swap(Value, &x, &y);
-        if (x != .name) return Equation{ .lhs = x.agent, .rhs = y.agent };
+        if (x == .agent) {
+            if (y == .agent) return .{ .lhs = y.agent, .rhs = x.agent };
+            const name = y.name;
+            y = x;
+            x = .{ .name = name };
+        }
 
         x.name.assertArrival();
         const parked = x.name.swap(y) orelse return null;
