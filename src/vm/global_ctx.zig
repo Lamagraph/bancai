@@ -119,7 +119,7 @@ const FetcherStorage = union(enum) {
 
     fn getVmUser(self: Self) EquationFetcher {
         return switch (self) {
-            .single => |single| single.equationFetcher(),
+            .single => |single| single.equationFetcher(.lifo),
             .multi => |multi| multi.getVmUser(),
         };
     }

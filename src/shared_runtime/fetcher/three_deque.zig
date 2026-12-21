@@ -1,4 +1,4 @@
-//! Owns three FIFO queues. Concurrent users must share a locked wrapper.
+//! Only normal work changes order. Concurrent views must share one lock.
 const std = @import("std");
 const Types = @import("../types.zig");
 const Equation = Types.Equation;
@@ -12,22 +12,31 @@ urgent: std.Deque(Equation),
 lazy: std.Deque(Equation),
 gpa: std.mem.Allocator,
 
-const vtable: EquationFetcher.VTable = .{
-    .fetch = Self.fetch,
-    .push = Self.push,
-    .pushUrgent = Self.pushUrgent,
-    .pushLazy = Self.pushLazy,
-};
+const Order = enum { fifo, lifo };
 
-pub fn equationFetcher(self: *Self) EquationFetcher {
-    return .{ .ptr = self, .vtable = &vtable };
+pub fn equationFetcher(self: *Self, comptime order: Order) EquationFetcher {
+    const vtable = comptime &EquationFetcher.VTable{
+        .fetch = if (order == .lifo) fetchBack else fetchFront,
+        .push = Self.push,
+        .pushUrgent = Self.pushUrgent,
+        .pushLazy = Self.pushLazy,
+    };
+    return .{ .ptr = self, .vtable = vtable };
 }
 
-fn fetch(ctx: *anyopaque) ?Equation {
+fn fetchFront(ctx: *anyopaque) ?Equation {
+    return fetch(ctx, .fifo);
+}
+
+fn fetchBack(ctx: *anyopaque) ?Equation {
+    return fetch(ctx, .lifo);
+}
+
+fn fetch(ctx: *anyopaque, comptime order: Order) ?Equation {
     const self: *Self = @ptrCast(@alignCast(ctx));
 
     return self.urgent.popFront() orelse
-        self.normal.popFront() orelse
+        (if (order == .lifo) self.normal.popBack() else self.normal.popFront()) orelse
         self.lazy.popFront();
 }
 
@@ -68,7 +77,7 @@ test "ThreeDeque preserves priority and FIFO within each queue" {
     var storage = Self.init(std.testing.allocator);
     defer storage.deinit();
 
-    const fetcher = storage.equationFetcher();
+    const fetcher = storage.equationFetcher(.fifo);
     try std.testing.expect(fetcher.fetch() == null);
 
     var agents: [7]Types.Agent = undefined;
