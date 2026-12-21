@@ -93,7 +93,7 @@ fn evalCondition(c: *Core, lagent: AgentRef, ragent: AgentRef, instructions: []C
                 } else if (lhs == .bool and rhs == .bool) {
                     registers[instr.result] = .{ .bool = switch (op) {
                         .logic_and => lhs.bool and rhs.bool,
-                        .logic_or => lhs.bool and rhs.bool,
+                        .logic_or => lhs.bool or rhs.bool,
                         else => return error.WrongType,
                     } };
                 } else {
