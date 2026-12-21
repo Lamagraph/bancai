@@ -16,10 +16,10 @@ pub fn LockedStealable(
 
         pub const stealing_enabled = capacity > 0;
 
-        count: usize align(std.atomic.cache_line) = 0,
+        mutex: std.atomic.Mutex align(std.atomic.cache_line) = .unlocked,
+        count: usize = 0,
         heads: [capacity]*Entry = undefined,
         overflow: ?*Entry = null,
-        mutex: std.atomic.Mutex = .unlocked,
 
         pub const Owner = struct {
             storage: *Self,
