@@ -35,9 +35,12 @@ fn fetchBack(ctx: *anyopaque) ?Equation {
 fn fetch(ctx: *anyopaque, comptime order: Order) ?Equation {
     const self: *Self = @ptrCast(@alignCast(ctx));
 
-    return self.urgent.popFront() orelse
-        (if (order == .lifo) self.normal.popBack() else self.normal.popFront()) orelse
-        self.lazy.popFront();
+    if (self.urgent.popFront()) |eq| return eq;
+
+    const normal = if (order == .lifo) self.normal.popBack() else self.normal.popFront();
+    if (normal) |eq| return eq;
+
+    return self.lazy.popFront();
 }
 
 fn push(ctx: *anyopaque, eq: Equation) Error!void {
