@@ -25,8 +25,6 @@ pub const BuiltinAgentError = error{
 
 const BuiltinSignature = *const fn (*Core, AgentRef, AgentRef) BuiltinAgentError!void;
 
-pub var BuiltinTable: std.AutoHashMap(Agent.Id, BuiltinSignature) = undefined;
-
 const BuiltinAgent = struct {
     name: []const u8,
     arity: Agent.Arity,
@@ -48,21 +46,10 @@ pub const BuiltinNameMap = comptime_init: {
 
 pub const user_agent_id_start = builtin_agents.len + 1;
 
-pub fn isBuiltinAgent(id: Agent.Id) bool {
-    return id < user_agent_id_start;
-}
-
-pub fn init(allocator: std.mem.Allocator) !void {
-    BuiltinTable = std.AutoHashMap(Agent.Id, BuiltinSignature).init(allocator);
-
-    try BuiltinTable.put(number_id, number);
-
-    for (builtin_agents) |builtin_ag| {
-        try BuiltinTable.put(BuiltinNameMap.get(builtin_ag.name).?, builtin_ag.impl);
-    }
-}
-pub fn deinit() void {
-    BuiltinTable.deinit();
+pub fn handler(id: Agent.Id) ?BuiltinSignature {
+    if (id == number_id) return number;
+    if (id >= user_agent_id_start) return null;
+    return builtin_agents[id - 1].impl;
 }
 
 pub const number_builtin_ident = AST.number_special_ident;

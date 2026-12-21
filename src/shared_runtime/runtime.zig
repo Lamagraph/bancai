@@ -183,7 +183,6 @@ pub fn init(gpa: std.mem.Allocator, page: std.mem.Allocator, main_file: File) !S
     threaded.* = std.Io.Threaded.init(gpa, .{});
 
     const allocator = arena.allocator();
-    try Builtin.init(allocator);
 
     return .{
         ._arena = arena,
@@ -202,7 +201,6 @@ pub fn init(gpa: std.mem.Allocator, page: std.mem.Allocator, main_file: File) !S
 }
 
 pub fn deinit(self: *Self) void {
-    Builtin.deinit();
     self.threaded.deinit();
     self.gpa.destroy(self.threaded);
 

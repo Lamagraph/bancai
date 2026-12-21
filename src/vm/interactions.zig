@@ -145,8 +145,7 @@ pub fn evalEquation(c: *Core, eq: Equation) !void {
         }
     }
 
-    if (Builtin.isBuiltinAgent(l_id)) {
-        const handler = Builtin.BuiltinTable.get(l_id).?;
+    if (Builtin.handler(l_id)) |handler| {
         if (handler(c, lagent, ragent)) {
             return;
         } else |err| {
@@ -156,8 +155,7 @@ pub fn evalEquation(c: *Core, eq: Equation) !void {
         }
     }
 
-    if (Builtin.isBuiltinAgent(r_id)) {
-        const handler = Builtin.BuiltinTable.get(r_id).?;
+    if (Builtin.handler(r_id)) |handler| {
         if (handler(c, ragent, lagent)) {
             return;
         } else |err| {
