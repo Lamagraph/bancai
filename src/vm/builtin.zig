@@ -260,20 +260,27 @@ const copying_duplicator = struct {
 pub fn dupCopy(c: *Core, _self: AgentRef, agent_ref: AgentRef) BuiltinAgentError!void {
     const self = _self.asPtr();
     defer c.local_ctx.freeOneAgent(self);
-    // This allocates :(
+
+    const arity = c.runtime.agent_arities.arityOf(self.id);
+    if (agent_ref.isNum()) {
+        const value = Value{ .agent = agent_ref };
+        for (self.ports[1..arity]) |port| {
+            try c.local_ctx.pushUrgent(.{ .lhs = port, .rhs = value });
+        }
+        return c.local_ctx.pushUrgent(.{ .lhs = self.ports[0], .rhs = value });
+    }
 
     var arena = std.heap.ArenaAllocator.init(c.runtime.gpa);
     defer arena.deinit();
     const allocator = arena.allocator();
 
-    const arity = c.runtime.agent_arities.arityOf(self.id);
     var names_map = std.AutoHashMap(*Name, copying_duplicator.DuplicatingName).init(allocator);
     defer names_map.deinit();
 
     const ctx: copying_duplicator.CopyContext = .{
         .arena = allocator,
         .c = c,
-        .duplicator_arity = c.runtime.agent_arities.arityOf(self.id),
+        .duplicator_arity = arity,
         .duplicator_id = self.id,
         .names_map = &names_map,
     };
