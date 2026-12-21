@@ -18,7 +18,7 @@ fetchers: []const View,
 users: []User,
 
 const User = struct {
-    index: usize,
+    index: usize align(std.atomic.cache_line),
     fetchers: []const View,
     selector: Selection.Selector(View),
 
