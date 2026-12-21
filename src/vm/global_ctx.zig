@@ -22,8 +22,18 @@ fn BaseHeap(comptime T: type) type {
     };
 }
 
+const work_stealing_options: Memory.WorkStealingOptions = .{
+    .block_size = BuildConfig.block_size,
+    .private_capacity = BuildConfig.private_capacity,
+    .stealable_capacity = BuildConfig.stealable_capacity,
+    .steal_attempts = BuildConfig.steal_attempts,
+};
+
 fn MultiHeap(comptime T: type) type {
-    return Memory.SharedHeap(T, BaseHeap(T));
+    return switch (BuildConfig.multi_heap) {
+        .shared => Memory.SharedHeap(T, BaseHeap(T)),
+        .work_stealing => Memory.WorkStealingHeap(T, work_stealing_options),
+    };
 }
 
 /// Keep the owners at stable addresses while GlobalCtx copies borrow their views.
@@ -204,8 +214,12 @@ pub const GlobalCtx = struct {
         try Link.pushUrgentEquation(self.name_heap, self.equation_fetcher, eq);
     }
 
+    /// Allow the test VM to create root equations without growing the heap.
     pub fn testConfig() Config {
-        const size = 64;
+        const size = if (BuildConfig.multi_heap == .work_stealing)
+            @max(64, 2 * MultiHeap(Agent).private_entries_limit + 8)
+        else
+            64;
 
         return .{
             .cores_num = 2,
@@ -251,6 +265,8 @@ test "fixed heaps use only the initial capacity" {
     const gpa = std.testing.allocator;
 
     for (1..3) |count| {
+        if (count > 1 and BuildConfig.multi_heap == .work_stealing) continue;
+
         const storage = try HeapStorage(Agent).init(gpa, .{
             .cores_num = count,
             .memory = .{

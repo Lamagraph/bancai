@@ -28,6 +28,17 @@ $ zig build run -- -f ./tests/sorting.in
 
 Note that this will compile in debug mode. For release mode use `-Doptimize=ReleaseFast`.
 
+### Parallel execution
+
+Use `-t` to run a program with multiple threads. The default is one thread.
+
+```sh
+zig build run -- -t 4 -f tests/sorting.in
+```
+
+See [Parallel execution](docs/PARALLEL.md) for configuration options and
+[Memory management](docs/MEMORY.md) for the heap layout and allocation flow.
+
 ## Example
 
 Sum a list with two rules:
@@ -57,19 +68,8 @@ You can read a basic user manual at [`docs/LANGUAGE.md`](docs/LANGUAGE.md).
 
 ## Current state
 
-Bancai is in early development. Single-threaded evaluation of interaction nets, based on Inpla model, is fully implemented. A minimal version of parallel execution is implemented: run with `-t N` to use `N` threads. Build with `-Dprint-core-stats` to see how interactions are distributed between cores:
-
-```
-$ zig build -Dprint-core-stats
-$ ./zig-out/bin/bancai -f ./tests/sorting.in -t 4
-Cons(1, Cons(2, Cons(3, Cons(4, Cons(5, Cons(6, Cons(7, Cons(8, Cons(9, Cons(10, Cons(11, Cons(12, Cons(13, Cons(14, Cons(15, Cons(16, Cons(17, Cons(18, Cons(19, Cons(20, Cons(21, Cons(22, Cons(23, Cons(24, Cons(25, Cons(26, Cons(27, Cons(28, Cons(29, Cons(30, Nil()))))))))))))))))))))))))))))))
-core-main: 0 interactions (0.0%)
-core-0: 116 interactions (25.2%)
-core-1: 122 interactions (26.5%)
-core-2: 113 interactions (24.6%)
-core-3: 109 interactions (23.7%)
-total: 460 interactions
-```
+Bancai is in early development. Single-threaded evaluation is fully implemented.
+[Parallel execution](docs/PARALLEL.md) is experimental.
 
 # Acknowledgement & Lineage
 
