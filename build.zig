@@ -1,7 +1,7 @@
 const std = @import("std");
 const HeapKind = @import("src/shared_runtime/memory.zig").HeapKind;
 
-const FetcherKind = enum { locked, work_stealing };
+const FetcherKind = enum { shared, work_stealing };
 const Selection = enum { round_robin, random_start, random_permutation };
 
 pub const DebugPrintConfig = struct {
