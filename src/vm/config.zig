@@ -1,5 +1,6 @@
 //! VM configuration.
 
+const Memory = @import("shared_runtime").Memory;
 const VmError = @import("core_types.zig").Error;
 const CoreMode = @import("core_types.zig").CoreMode;
 
@@ -8,7 +9,7 @@ pub const Config = struct {
     pub const max_core_cnt = 64;
 
     cores_num: usize,
-    heap_size: usize,
+    memory: Memory.Config,
 
     warmup: bool = false, // TODO:(kogora) support it
 

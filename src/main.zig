@@ -119,8 +119,9 @@ pub fn main(init: std.process.Init) !void {
     var runtime = try SharedRuntime.init(gpa, std.heap.page_allocator, main_file);
     defer runtime.deinit();
 
+    const initial = res.args.@"heap-size" orelse DEFAULT_HEAP_SIZE;
     const vm_cfg: VM.Config = .{
-        .heap_size = res.args.@"heap-size" orelse DEFAULT_HEAP_SIZE,
+        .memory = .{ .initial_heap_size = initial, .region_size = initial },
         .cores_num = res.args.threads orelse DEFAULT_CORES_NUM,
         .warmup = res.args.warmup != 0,
     };
