@@ -8,13 +8,19 @@ const Error = std.mem.Allocator.Error;
 
 const Self = @This();
 
-fetchers: []const EquationFetcher,
+/// Two views of one queue, sharing the same synchronization.
+pub const View = struct {
+    owner: EquationFetcher,
+    peer: EquationFetcher,
+};
+
+fetchers: []const View,
 users: []User,
 
 const User = struct {
     index: usize,
-    fetchers: []const EquationFetcher,
-    selector: Selection.Selector(EquationFetcher),
+    fetchers: []const View,
+    selector: Selection.Selector(View),
 
     const vtable: EquationFetcher.VTable = .{
         .fetch = fetch,
@@ -25,14 +31,14 @@ const User = struct {
 
     fn fetch(ctx: *anyopaque) ?Equation {
         const self: *User = @ptrCast(@alignCast(ctx));
-        return self.fetchers[self.index].fetch() orelse self.steal();
+        return local(ctx).fetch() orelse self.steal();
     }
 
     fn steal(self: *User) ?Equation {
         var candidates = self.selector.candidatesExcept(self.fetchers, self.index);
 
         while (candidates.next()) |candidate| {
-            if (candidate.fetch()) |eq| return eq;
+            if (candidate.peer.fetch()) |eq| return eq;
         }
 
         return null;
@@ -40,7 +46,7 @@ const User = struct {
 
     fn local(ctx: *anyopaque) EquationFetcher {
         const self: *User = @ptrCast(@alignCast(ctx));
-        return self.fetchers[self.index];
+        return self.fetchers[self.index].owner;
     }
 
     fn push(ctx: *anyopaque, eq: Equation) Error!void {
@@ -58,7 +64,7 @@ const User = struct {
 
 /// Keep the slice and its backing fetchers valid until deinit. The caller
 /// must provide thread-safe fetchers when workers run concurrently.
-pub fn init(gpa: std.mem.Allocator, fetchers: []const EquationFetcher) !Self {
+pub fn init(gpa: std.mem.Allocator, fetchers: []const View) !Self {
     try Selection.validateSlotCount(fetchers.len);
 
     const users = try gpa.alloc(User, fetchers.len);
@@ -86,7 +92,7 @@ pub fn getUser(self: *Self, index: usize) EquationFetcher {
 
 /// Borrows slot zero without accessing its worker's cursor.
 pub fn getVmUser(self: *Self) EquationFetcher {
-    return self.fetchers[0];
+    return self.fetchers[0].peer;
 }
 
 const testing = std.testing;
@@ -113,12 +119,33 @@ test "a worker cannot steal from itself" {
     try testing.expectEqual(&agents[0], worker.fetch().?.lhs.asPtr());
 }
 
+test "owners take newest normal work and peers steal oldest first" {
+    var pool: Pool = undefined;
+    try pool.init(testing.allocator, 2);
+    defer pool.deinit(testing.allocator);
+
+    const owner = pool.getUser(0);
+    const peer = pool.getUser(1);
+    var agents: [3]Types.Agent = undefined;
+    for (&agents) |*agent| {
+        try owner.push(.{ .lhs = agent.asAgentRef(), .rhs = agent.asAgentRef() });
+    }
+
+    try testing.expectEqual(&agents[2], owner.fetch().?.lhs.asPtr());
+    try testing.expectEqual(&agents[0], peer.fetch().?.lhs.asPtr());
+    try testing.expectEqual(&agents[1], owner.fetch().?.lhs.asPtr());
+    try testing.expect(peer.fetch() == null);
+}
+
 test "pool teardown preserves borrowed queues" {
     var queue = EquationFetcher.ThreeDeque.init(testing.allocator);
     defer queue.deinit();
 
     var agents: [2]Types.Agent = undefined;
-    const fetchers = [_]EquationFetcher{queue.equationFetcher()};
+    const fetchers = [_]View{.{
+        .owner = queue.equationFetcher(.lifo),
+        .peer = queue.equationFetcher(.fifo),
+    }};
     {
         var pool = try init(testing.allocator, &fetchers);
         defer pool.deinit(testing.allocator);
@@ -130,7 +157,7 @@ test "pool teardown preserves borrowed queues" {
         });
     }
 
-    try testing.expectEqual(&agents[0], fetchers[0].fetch().?.lhs.asPtr());
+    try testing.expectEqual(&agents[0], fetchers[0].peer.fetch().?.lhs.asPtr());
 }
 
 test "the VM only fetches from slot zero" {

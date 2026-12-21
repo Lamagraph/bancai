@@ -1,4 +1,4 @@
-//! Borrows the inner fetcher. All users share this wrapper and its spinlock.
+//! Borrows the inner fetcher and the spinlock shared by all views of its storage.
 const std = @import("std");
 const Types = @import("../types.zig");
 const Equation = Types.Equation;
@@ -8,7 +8,7 @@ const Error = std.mem.Allocator.Error;
 const Self = @This();
 
 inner: EquationFetcher,
-mutex: std.atomic.Mutex = .unlocked,
+mutex: *std.atomic.Mutex,
 
 const vtable: EquationFetcher.VTable = .{
     .fetch = Self.fetch,
@@ -17,8 +17,8 @@ const vtable: EquationFetcher.VTable = .{
     .pushLazy = Self.pushLazy,
 };
 
-pub fn init(inner: EquationFetcher) Self {
-    return .{ .inner = inner };
+pub fn init(inner: EquationFetcher, mutex: *std.atomic.Mutex) Self {
+    return .{ .inner = inner, .mutex = mutex };
 }
 
 pub fn equationFetcher(self: *Self) EquationFetcher {
@@ -65,7 +65,8 @@ test "a worker can publish again after an allocation failure" {
     var queues = ThreeDeque.init(allocator.allocator());
     defer queues.deinit();
 
-    var locked = Self.init(queues.equationFetcher());
+    var mutex: std.atomic.Mutex = .unlocked;
+    var locked = Self.init(queues.equationFetcher(.fifo), &mutex);
     const worker = locked.equationFetcher();
     var agents: [2]Types.Agent = undefined;
     const eq = Types.Equation{
@@ -88,7 +89,8 @@ test "failed urgent and lazy pushes leave existing work intact" {
     var queues = ThreeDeque.init(allocator.allocator());
     defer queues.deinit();
 
-    var locked = Self.init(queues.equationFetcher());
+    var mutex: std.atomic.Mutex = .unlocked;
+    var locked = Self.init(queues.equationFetcher(.fifo), &mutex);
     const worker = locked.equationFetcher();
     var agents: [2]Types.Agent = undefined;
     const eq = Types.Equation{

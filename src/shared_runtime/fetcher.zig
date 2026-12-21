@@ -37,10 +37,12 @@ pub const ThreeDeque = @import("fetcher/three_deque.zig");
 pub const Locked = @import("fetcher/locked.zig");
 pub const WorkStealing = @import("fetcher/work_stealing.zig");
 
-/// One shared set of queues. Initialize in place because the lock borrows storage.
+/// One shared set of queues. Initialize in place because both views borrow the storage and mutex.
 pub const SharedThreeDeque = struct {
+    mutex: std.atomic.Mutex align(std.atomic.cache_line),
     storage: ThreeDeque,
-    locked: Locked align(std.atomic.cache_line),
+    fifo: Locked,
+    lifo: Locked,
 
     pub fn init(self: *SharedThreeDeque, gpa: std.mem.Allocator, _: usize) !void {
         self.initLocal(gpa);
@@ -48,7 +50,9 @@ pub const SharedThreeDeque = struct {
 
     fn initLocal(self: *SharedThreeDeque, gpa: std.mem.Allocator) void {
         self.storage = .init(gpa);
-        self.locked = .init(self.storage.equationFetcher());
+        self.mutex = .unlocked;
+        self.fifo = .init(self.storage.equationFetcher(.fifo), &self.mutex);
+        self.lifo = .init(self.storage.equationFetcher(.lifo), &self.mutex);
     }
 
     pub fn deinit(self: *SharedThreeDeque, _: std.mem.Allocator) void {
@@ -56,30 +60,33 @@ pub const SharedThreeDeque = struct {
     }
 
     pub fn getUser(self: *SharedThreeDeque, _: usize) EquationFetcher {
-        return self.locked.equationFetcher();
+        return self.fifo.equationFetcher();
     }
 
     pub fn getVmUser(self: *SharedThreeDeque) EquationFetcher {
-        return self.locked.equationFetcher();
+        return self.fifo.equationFetcher();
     }
 };
 
 /// One locked queue set per worker. Concurrent growth needs a thread-safe allocator.
 pub const WorkStealingThreeDeque = struct {
     locals: []SharedThreeDeque,
-    fetchers: []EquationFetcher,
+    fetchers: []WorkStealing.View,
     work_stealing: WorkStealing,
 
     pub fn init(self: *WorkStealingThreeDeque, gpa: std.mem.Allocator, count: usize) !void {
         const locals = try gpa.alloc(SharedThreeDeque, count);
         errdefer gpa.free(locals);
 
-        const fetchers = try gpa.alloc(EquationFetcher, count);
+        const fetchers = try gpa.alloc(WorkStealing.View, count);
         errdefer gpa.free(fetchers);
 
         for (locals, fetchers) |*local, *fetcher| {
             local.initLocal(gpa);
-            fetcher.* = local.locked.equationFetcher();
+            fetcher.* = .{
+                .owner = local.lifo.equationFetcher(),
+                .peer = local.fifo.equationFetcher(),
+            };
         }
         errdefer for (locals) |*local| local.deinit(gpa);
 
@@ -176,7 +183,8 @@ test "workers grow independent local queues concurrently" {
 
     const agents = [_]*Agent{ &first.agent, &second.agent };
 
-    for (storage.fetchers, agents) |queue, agent| {
+    for (storage.fetchers, agents) |slot, agent| {
+        const queue = slot.peer;
         for (0..256) |_| {
             const eq = queue.fetch() orelse return error.MissingEquation;
             try std.testing.expectEqual(agent, eq.lhs.asPtr());
