@@ -60,7 +60,7 @@ equations and free memory blocks on other workers.
 
 | Mode | Heap layout |
 |---|---|
-| `work_stealing` (default) | Each worker has local caches backed by a shared pool. |
+| `work_stealing` (default) | Each worker has a `PrivateCache` and a `StealableCache` backed by a shared `GlobalPool`. |
 | `shared` | All workers share one fixed-size heap per value type. |
 
 In `shared` mode, `SharedHeap` uses `LockedHeap` to serialize allocations
@@ -79,8 +79,8 @@ The following options apply only to work-stealing heaps.
 | Option | Default | Description |
 |---|---|---|
 | `-Dblock_size=N` | `8` | Entries per full block (minimum 1) |
-| `-Dprivate_capacity=N` | `2` | Full private blocks per worker |
-| `-Dstealable_capacity=N` | `16` | Block slots exposed to peers per worker |
+| `-Dprivate_capacity=N` | `2` | Full blocks per private cache |
+| `-Dstealable_capacity=N` | `16` | Block slots exposed to peers per stealable cache |
 | `-Dsteal_attempts=N` | Half the threads, rounded down | Peers checked before requesting a block from the global pool |
 
 `-Dstealable_capacity=0` disables memory stealing. `-Dsteal_attempts=0`

@@ -26,33 +26,38 @@ pub fn WorkStealingHeap(comptime T: type, comptime options: Options) type {
     const Entry = @import("entry.zig").Entry(T);
     const Block = @import("block.zig").Block(T);
 
-    const Private = @import("private.zig").Private(T, block_size, private_capacity);
+    const PrivateCache = @import("private_cache.zig").PrivateCache(
+        T,
+        block_size,
+        private_capacity,
+    );
+
     const GlobalPool = @import("global_pool.zig").GlobalPool(T, block_size);
 
-    const Stealable = @import("locked_stealable.zig").LockedStealable(
+    const StealableCache = @import("stealable_cache.zig").StealableCache(
         T,
         block_size,
         options.stealable_capacity,
     );
 
-    const Stealer = Stealable.Stealer;
+    const Stealer = StealableCache.Stealer;
     const Selector = Selection.Selector(Stealer);
 
     return struct {
         const Self = @This();
 
-        pub const private_entries_limit = Private.entries_limit;
+        pub const private_entries_limit = PrivateCache.entries_limit;
 
         global_pool: GlobalPool,
         users: []User,
-        storages: []Stealable,
+        stealable_caches: []StealableCache,
         stealers: []Stealer,
 
         const User = struct {
             index: usize align(std.atomic.cache_line),
 
-            private: Private = .init(),
-            owner: Stealable.Owner,
+            private_cache: PrivateCache = .init(),
+            cache_owner: StealableCache.Owner,
 
             selector: Selector,
             stealers: []const Stealer,
@@ -70,14 +75,14 @@ pub fn WorkStealingHeap(comptime T: type, comptime options: Options) type {
             };
 
             /// Called before workers start, while the global pool is exclusive.
-            fn prefill(self: *User) !void {
-                var remaining: usize = Private.entries_limit;
+            fn prefillPrivateCache(self: *User) !void {
+                var remaining: usize = PrivateCache.entries_limit;
 
                 while (remaining > 0) {
                     const requested = @min(remaining, block_size);
                     const block = try self.global_pool.allocBlockUnlocked(requested);
 
-                    self.private.pushBlock(block);
+                    self.private_cache.pushBlock(block);
                     remaining -= block.count;
                 }
             }
@@ -89,34 +94,43 @@ pub fn WorkStealingHeap(comptime T: type, comptime options: Options) type {
             fn allocOne(ctx: *anyopaque) Heap.Error!*T {
                 const self: *User = @ptrCast(@alignCast(ctx));
 
-                if (self.private.allocOne()) |entry| return entry.claimValue();
+                if (self.private_cache.allocOne()) |entry| {
+                    return entry.claimValue();
+                }
 
                 const block = try self.acquireBlock();
-                self.private.pushBlock(block);
+                self.private_cache.pushBlock(block);
 
-                return self.private.allocOne().?.claimValue();
+                return self.private_cache.allocOne().?.claimValue();
             }
 
             fn freeOne(ctx: *anyopaque, elem: *T) void {
                 const self: *User = @ptrCast(@alignCast(ctx));
                 const entry = Entry.fromValue(elem);
 
-                if (self.private.freeOne(entry)) |block| {
-                    self.owner.push(block);
+                if (self.private_cache.freeOne(entry)) |block| {
+                    self.cache_owner.pushBlock(block);
                 }
             }
 
             fn acquireBlock(self: *User) !Block {
-                if (self.owner.pop()) |block| return block;
-                if (self.steal(.limited)) |block| return block;
+                if (self.cache_owner.popBlock()) |block| {
+                    return block;
+                }
+
+                if (self.stealBlock(.limited)) |block| {
+                    return block;
+                }
 
                 return self.global_pool.allocBlock() catch |err| switch (err) {
-                    error.OutOfMemory => self.steal(.exhaustive) orelse return err,
+                    error.OutOfMemory => self.stealBlock(.exhaustive) orelse return err,
                 };
             }
 
-            fn steal(self: *User, comptime mode: StealMode) ?Block {
-                if (!Stealable.stealing_enabled) return null;
+            fn stealBlock(self: *User, comptime mode: StealMode) ?Block {
+                if (!StealableCache.stealing_enabled) {
+                    return null;
+                }
 
                 const attempts = switch (mode) {
                     .limited => self.steal_limit,
@@ -133,8 +147,8 @@ pub fn WorkStealingHeap(comptime T: type, comptime options: Options) type {
                 for (0..attempts) |_| {
                     const peer = candidates.next().?;
                     const block = switch (mode) {
-                        .limited => peer.trySteal(),
-                        .exhaustive => peer.steal(),
+                        .limited => peer.tryStealBlock(),
+                        .exhaustive => peer.stealBlock(),
                     };
 
                     if (block) |found| return found;
@@ -151,13 +165,13 @@ pub fn WorkStealingHeap(comptime T: type, comptime options: Options) type {
             user_count: usize,
             config: Memory.Config,
         ) !void {
-            if (Stealable.stealing_enabled) {
+            if (StealableCache.stealing_enabled) {
                 try Selection.validateSlotCount(user_count);
             } else if (user_count == 0) {
                 return error.InvalidSlotCount;
             }
 
-            if (Private.entries_limit > config.initial_heap_size / user_count)
+            if (PrivateCache.entries_limit > config.initial_heap_size / user_count)
                 return error.InvalidHeapSize;
 
             self.global_pool = try GlobalPool.init(gpa, config);
@@ -166,35 +180,35 @@ pub fn WorkStealingHeap(comptime T: type, comptime options: Options) type {
             self.users = try gpa.alloc(User, user_count);
             errdefer gpa.free(self.users);
 
-            self.storages = try gpa.alloc(Stealable, user_count);
-            errdefer gpa.free(self.storages);
+            self.stealable_caches = try gpa.alloc(StealableCache, user_count);
+            errdefer gpa.free(self.stealable_caches);
 
             self.stealers = try gpa.alloc(Stealer, user_count);
             errdefer gpa.free(self.stealers);
 
             const steal_limit = options.stealLimit(user_count);
 
-            for (self.users, self.storages, 0..) |*user, *storage, index| {
-                storage.* = .{};
-                self.stealers[index] = storage.stealer();
+            for (self.users, self.stealable_caches, 0..) |*user, *cache, index| {
+                cache.* = .{};
+                self.stealers[index] = cache.stealer();
 
                 user.* = .{
                     .index = index,
-                    .owner = storage.owner(),
+                    .cache_owner = cache.owner(),
                     .selector = .init(Selection.config(index)),
                     .stealers = self.stealers,
                     .steal_limit = steal_limit,
                     .global_pool = &self.global_pool,
                 };
 
-                try user.prefill();
+                try user.prefillPrivateCache();
             }
         }
 
         /// Stop all users, including the VM, before releasing the heap.
         pub fn deinit(self: *Self, gpa: std.mem.Allocator) void {
             gpa.free(self.stealers);
-            gpa.free(self.storages);
+            gpa.free(self.stealable_caches);
             gpa.free(self.users);
             self.global_pool.deinit();
         }
@@ -234,7 +248,7 @@ fn fixed(count: usize) Memory.Config {
     };
 }
 
-test "WorkStealingHeap: prefill users and keep private reserves exclusive" {
+test "WorkStealingHeap: prefill private caches and keep them exclusive" {
     const gpa = testing.allocator;
     const user_count = 2;
     const required = user_count * TestHeap.private_entries_limit;
@@ -262,7 +276,7 @@ test "WorkStealingHeap: prefill users and keep private reserves exclusive" {
     }
 }
 
-test "WorkStealingHeap: private, owner, peer, then global pool" {
+test "WorkStealingHeap: local caches, peer caches, then the global pool" {
     const gpa = testing.allocator;
     var pool: WorkStealingHeap(u8, .{
         .block_size = 1,
@@ -310,7 +324,7 @@ test "WorkStealingHeap: cross-thread free and exhaustive stealing after OOM" {
     );
     worker.join();
 
-    // A zero budget still allows a blocking scan once growth fails.
+    // Zero steal attempts still allow a blocking scan once growth fails.
     try testing.expect(item != try local.allocOne());
     try testing.expectEqual(item, try local.allocOne());
     try testing.expectError(error.OutOfMemory, local.allocOne());
@@ -374,7 +388,7 @@ test "WorkStealingHeap: a busy peer consumes the only limited attempt" {
     // Preview the first candidate without advancing the user's cursor.
     var selector = pool.users[0].selector;
     var candidates = selector.candidatesExcept(pool.stealers, 0);
-    const busy = candidates.next().?.storage;
+    const busy = candidates.next().?.cache;
     try testing.expect(busy.mutex.tryLock());
     defer busy.mutex.unlock();
 
