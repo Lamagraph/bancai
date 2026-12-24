@@ -2,6 +2,7 @@ const std = @import("std");
 
 const Types = @import("types.zig");
 
+pub const MemorySource = @import("memory/memory_source.zig");
 pub const BasicHeap = @import("memory/basic.zig").BasicHeap;
 pub const LockedHeap = @import("memory/locked.zig").LockedHeap;
 pub const ObjPool = @import("memory/objpool.zig").ObjPool;
@@ -135,7 +136,7 @@ test "SharedHeap: the VM and all workers use the same heap" {
 }
 
 test {
-    _ = .{ BasicHeap, LockedHeap, ObjPool, WorkStealingHeap };
+    _ = .{ MemorySource, BasicHeap, LockedHeap, ObjPool, WorkStealingHeap };
     _ = @import("memory/private_cache.zig");
     _ = @import("memory/global_pool.zig");
     _ = @import("memory/stealable_cache.zig");
