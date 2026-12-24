@@ -15,9 +15,9 @@ A **region** is a contiguous range of entries.
 
 Each core has two caches per heap.
 
-- **Private** holds free entries for the owning core. Only the active block
+- **PrivateCache** holds free entries for the owning core. Only the active block
   can be partially full.
-- **Stealable** holds full blocks that other cores can steal.
+- **StealableCache** holds full blocks that other cores can steal.
 
 All cores share one **GlobalPool** per heap.
 
@@ -35,7 +35,7 @@ This example uses three entries per block.
   |              |  o           |             |              |  o           |
   |              |              |             |              |              |
   |  +-----------------------+  |             |  +-----------------------+  |
-+--->|        Private        |  |             |  |        Private        |<---+
++--->|     PrivateCache      |  |             |  |     PrivateCache      |<---+
 | |  |                       |  |             |  |                       |  | |
 | |  |   active   [o o -]    |  |             |  |   active   [o - -]    |  | |
 | |  |   reserve  [o o o]    |  |             |  |   reserve  [o o o]    |  | |
@@ -44,7 +44,7 @@ This example uses three entries per block.
 | |              |  [o o o]     |             |              |  [o o o]     | |
 | |              |              |             |              |              | |
 | |  +-----------------------+  |             |  +-----------------------+  | |
-| |  |       Stealable       |  |             |  |       Stealable       |  | |
+| |  |    StealableCache     |  |             |  |    StealableCache     |  | |
 | |  |                       |  |             |  |                       |  | |
 | |  |        [o o o]        |  |    steal    |  |        [o o o]        |  | |
 | |  |        [o o o]        |<----------------->|        [o o o]        |  | |
@@ -93,5 +93,7 @@ be partial. Once the region is exhausted, the pool requests another from
 
 ## 3. Synchronization
 
-Private caches require no synchronization. Each stealable cache and the
-global pool have separate mutexes.
+Only the owning core accesses its `PrivateCache`, so it needs no lock.
+Each `StealableCache` has its own mutex. The owner uses `pushBlock()` and
+`popBlock()`. Peers use `tryStealBlock()` to skip a busy cache or
+`stealBlock()` to wait for the lock. The `GlobalPool` has a separate mutex.
