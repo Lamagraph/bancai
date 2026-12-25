@@ -17,7 +17,7 @@ const Link = @import("link.zig");
 
 const HeapMode = enum { single, shared, work_stealing };
 
-/// GlobalCtx copies borrow the same pair of heaps.
+/// GlobalCtx copies borrow the same two heaps and their memory source.
 fn Heaps(comptime mode: HeapMode) type {
     const BaseHeap = switch (BuildConfig.heap) {
         .basic => Memory.BasicHeap,
@@ -34,6 +34,7 @@ fn Heaps(comptime mode: HeapMode) type {
     return struct {
         const Self = @This();
 
+        source: Memory.MemorySource,
         agent_heap: Heap(Agent),
         name_heap: Heap(Name),
 
@@ -52,11 +53,14 @@ fn Heaps(comptime mode: HeapMode) type {
             const self = try gpa.create(Self);
             errdefer gpa.destroy(self);
 
-            const capacity = config.memory.initial_heap_size;
+            self.source = .init(gpa, config.memory.max_heap_size);
+            errdefer self.source.deinit();
+
+            const capacity = config.memory.initial_heap_entries;
 
             switch (mode) {
-                .single => try self.initSingleHeaps(gpa, capacity),
-                .shared => try self.initSharedHeaps(gpa, capacity),
+                .single => try self.initSingleHeaps(capacity),
+                .shared => try self.initSharedHeaps(capacity),
                 .work_stealing => try self.initWorkStealingHeaps(gpa, config),
             }
 
@@ -64,27 +68,30 @@ fn Heaps(comptime mode: HeapMode) type {
         }
 
         fn destroy(self: *Self, gpa: std.mem.Allocator) void {
-            self.name_heap.deinit(gpa);
-            self.agent_heap.deinit(gpa);
+            const allocator = switch (mode) {
+                .single => self.source.allocator(),
+                .shared => self.source.threadSafeAllocator(),
+                .work_stealing => gpa,
+            };
+
+            self.name_heap.deinit(allocator);
+            self.agent_heap.deinit(allocator);
+            self.source.deinit();
             gpa.destroy(self);
         }
 
-        fn initSingleHeaps(
-            self: *Self,
-            allocator: std.mem.Allocator,
-            capacity: usize,
-        ) !void {
+        fn initSingleHeaps(self: *Self, capacity: usize) !void {
+            const allocator = self.source.allocator();
+
             self.agent_heap = try .init(allocator, capacity);
             errdefer self.agent_heap.deinit(allocator);
 
             self.name_heap = try .init(allocator, capacity);
         }
 
-        fn initSharedHeaps(
-            self: *Self,
-            allocator: std.mem.Allocator,
-            capacity: usize,
-        ) !void {
+        fn initSharedHeaps(self: *Self, capacity: usize) !void {
+            const allocator = self.source.threadSafeAllocator();
+
             try self.agent_heap.init(allocator, capacity);
             errdefer self.agent_heap.deinit(allocator);
 
@@ -96,13 +103,14 @@ fn Heaps(comptime mode: HeapMode) type {
             gpa: std.mem.Allocator,
             config: Config,
         ) !void {
+            const source = &self.source;
             const cores_num = config.cores_num;
             const memory = config.memory;
 
-            try self.agent_heap.init(gpa, cores_num, memory);
+            try self.agent_heap.init(gpa, source, cores_num, memory);
             errdefer self.agent_heap.deinit(gpa);
 
-            try self.name_heap.init(gpa, cores_num, memory);
+            try self.name_heap.init(gpa, source, cores_num, memory);
         }
     };
 }
@@ -294,10 +302,7 @@ pub const GlobalCtx = struct {
 
         return .{
             .cores_num = 2,
-            .memory = .{
-                .initial_heap_size = initial_entries,
-                .region_size = initial_entries,
-            },
+            .memory = .{ .initial_heap_entries = initial_entries },
         };
     }
 };
@@ -346,9 +351,8 @@ test "fixed heaps use only the initial capacity" {
         const config = Config{
             .cores_num = count,
             .memory = .{
-                .initial_heap_size = 1,
-                .max_heap_size = 0,
-                .region_size = 0,
+                .initial_heap_entries = 1,
+                .blocks_per_region = 0,
             },
         };
         const storage = try HeapStorage.init(gpa, config);
@@ -381,6 +385,55 @@ test "heap and fetcher storage release partial allocations in both execution mod
             std.testing.allocator,
             testStorageAllocation,
             .{config},
+        );
+    }
+}
+
+// Measure the actual entry buffers independently of the source's accounting.
+fn totalEntryBytes(agents: anytype, names: anytype) usize {
+    return std.mem.sliceAsBytes(agents).len + std.mem.sliceAsBytes(names).len;
+}
+
+fn getInitialHeapBytes(gpa: std.mem.Allocator, config: Config) !usize {
+    const storage = try HeapStorage.init(gpa, config);
+    defer storage.deinit(gpa);
+
+    return switch (storage) {
+        .single => |heaps| totalEntryBytes(
+            heaps.agent_heap.entries,
+            heaps.name_heap.entries,
+        ),
+        .multi => |heaps| switch (BuildConfig.multi_heap) {
+            .shared => totalEntryBytes(
+                heaps.agent_heap.inner_heap.entries,
+                heaps.name_heap.inner_heap.entries,
+            ),
+            .work_stealing => totalEntryBytes(
+                heaps.agent_heap.global_pool.regions.items[0].entries,
+                heaps.name_heap.global_pool.regions.items[0].entries,
+            ),
+        },
+    };
+}
+
+test "GlobalCtx: the byte limit must cover both initial heaps together" {
+    const gpa = std.testing.allocator;
+
+    for (1..3) |count| {
+        var config = GlobalCtx.testConfig();
+        config.cores_num = count;
+
+        const required = try getInitialHeapBytes(gpa, config);
+        config.memory.max_heap_size = required;
+
+        var ctx = try GlobalCtx.initStorage(gpa, config);
+        defer ctx.deinit(gpa);
+
+        // Only the second heap falls short.
+        config.memory.max_heap_size = required - 1;
+        try std.testing.expectError(
+            error.OutOfMemory,
+            GlobalCtx.initStorage(gpa, config),
         );
     }
 }

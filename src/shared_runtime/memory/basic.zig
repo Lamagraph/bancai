@@ -27,6 +27,7 @@ pub fn BasicHeap(comptime T: type) type {
         free_count: usize,
         peak: if (BuildConfig.debug_printing.print_memory_usage) usize else void,
 
+        /// Pass the same allocator to deinit.
         pub fn init(gpa: std.mem.Allocator, capacity: usize) !Self {
             const entries = try gpa.alloc(Entry, capacity);
             @memset(entries, .free);

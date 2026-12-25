@@ -12,11 +12,13 @@ pub const WorkStealingOptions = WorkStealing.Options;
 
 pub const HeapKind = enum { basic, objpool };
 
-/// Sizes count entries per heap. Fixed-size heaps use only initial_heap_size.
 pub const Config = struct {
-    initial_heap_size: usize,
+    /// Initial entries in each heap. Fixed heaps keep this capacity.
+    initial_heap_entries: usize,
+    /// Combined byte limit for the entry arrays of both heaps.
     max_heap_size: ?usize = null,
-    region_size: usize,
+    /// Work-stealing growth step. Defaults to the initial entry count.
+    blocks_per_region: ?usize = null,
 };
 
 pub const max_agent_structure_ids = 1024;
