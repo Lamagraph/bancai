@@ -21,6 +21,8 @@ The VM destroys the source after both heaps have released their entry arrays.
 `N` names at startup. The two entry types can differ in size.
 
 The VM passes `--max-heap-size` to the source as a shared byte limit.
+For example, `64M`, `65536K` and `67108864` all set a limit of 64 MiB.
+
 Without a limit, the source skips byte accounting. A limit of zero permits
 only empty buffers. The budget counts the full entry arrays, including free
 entries. Metadata, equation queues and allocator overhead are outside the

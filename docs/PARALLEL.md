@@ -25,8 +25,12 @@ Agents and names have separate heaps. For example, `-m 4096` reserves
 |---|---|---|
 | `-t N`, `--threads N` | `1` | Number of threads, from 1 to 64 |
 | `-m N`, `--initial-heap-entries N` | `2048` growing, `1024` fixed | Initial entries per heap. Fixed heaps keep this capacity. |
-| `--max-heap-size N` | Unlimited | Combined byte limit for both heaps' entry arrays |
+| `--max-heap-size SIZE` | Unlimited | Combined byte limit for both heaps' entry arrays |
 | `--blocks-per-region N` | `-m` entries | Maximum blocks per new work-stealing region |
+
+`--max-heap-size` takes a whole number of bytes, optionally followed by
+`K` (1024 bytes) or `M` (1,048,576 bytes). For example, `64M` and `65536K`
+set the same limit. Entry and block counts take plain integers.
 
 Only work-stealing heaps use `--blocks-per-region`.
 The build option `-Dblock_size` sets the number of entries per full block.
@@ -148,7 +152,7 @@ zig build run -- -t 8 --initial-heap-entries 4096 --blocks-per-region 128 \
 Grow by up to 16 blocks at a time with a shared limit of 64 MiB.
 
 ```sh
-zig build run -- -t 4 --blocks-per-region 16 --max-heap-size 67108864 \
+zig build run -- -t 4 --blocks-per-region 16 --max-heap-size 64M \
     -f tests/sorting.in
 ```
 
