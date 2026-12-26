@@ -1,12 +1,14 @@
 const std = @import("std");
 const testing = std.testing;
 
-pub fn LockedStealable(
+pub fn StealableCache(
     comptime T: type,
     comptime block_size: usize,
     comptime capacity: usize,
 ) type {
-    if (block_size == 0) @compileError("block_size must be positive");
+    if (block_size == 0) {
+        @compileError("block_size must be positive");
+    }
 
     return struct {
         const Self = @This();
@@ -22,59 +24,66 @@ pub fn LockedStealable(
         overflow: ?*Entry = null,
 
         pub const Owner = struct {
-            storage: *Self,
+            cache: *Self,
 
-            pub fn push(self: Owner, block: Block) void {
+            pub fn pushBlock(self: Owner, block: Block) void {
                 std.debug.assert(block.count == block_size);
                 std.debug.assert(block.tail.next == null);
 
-                const storage = self.storage;
+                const cache = self.cache;
 
-                if (!stealing_enabled) return storage.pushOverflow(block);
+                if (!stealing_enabled) {
+                    return cache.pushOverflow(block);
+                }
 
-                storage.lock();
-                defer storage.mutex.unlock();
+                cache.lock();
+                defer cache.mutex.unlock();
 
-                if (storage.count == capacity) return storage.pushOverflow(block);
+                if (cache.count == capacity) {
+                    return cache.pushOverflow(block);
+                }
 
-                storage.heads[storage.count] = block.head;
-                storage.count += 1;
+                cache.heads[cache.count] = block.head;
+                cache.count += 1;
             }
 
-            pub fn pop(self: Owner) ?Block {
-                if (!stealing_enabled) return self.storage.popOverflow();
-                return self.storage.pop(.wait);
+            pub fn popBlock(self: Owner) ?Block {
+                if (!stealing_enabled) {
+                    return self.cache.popOverflow();
+                }
+
+                return self.cache.popBlock(.wait);
             }
         };
 
         pub const Stealer = struct {
-            storage: *Self,
+            cache: *Self,
 
-            pub fn trySteal(self: Stealer) ?Block {
+            pub fn tryStealBlock(self: Stealer) ?Block {
                 if (!stealing_enabled) return null;
-                return self.storage.pop(.try_once);
+                return self.cache.popBlock(.try_once);
             }
 
-            pub fn steal(self: Stealer) ?Block {
+            pub fn stealBlock(self: Stealer) ?Block {
                 if (!stealing_enabled) return null;
-                return self.storage.pop(.wait);
+                return self.cache.popBlock(.wait);
             }
         };
 
-        /// Both views borrow the storage at its current address.
+        /// Both views borrow the cache at its current address.
         pub fn owner(self: *Self) Owner {
-            return .{ .storage = self };
+            return .{ .cache = self };
         }
 
         pub fn stealer(self: *Self) Stealer {
-            return .{ .storage = self };
+            return .{ .cache = self };
         }
 
         fn lock(self: *Self) void {
             while (!self.mutex.tryLock()) std.atomic.spinLoopHint();
         }
 
-        fn pop(self: *Self, comptime mode: LockMode) ?Block {
+        fn popBlock(self: *Self, comptime mode: LockMode) ?Block {
             const head = locked: {
                 switch (mode) {
                     .wait => self.lock(),
@@ -137,77 +146,77 @@ fn expectBlock(entries: []const TestEntry, block: TestBlock) !void {
     try testing.expectEqual(null, head);
 }
 
-test "LockedStealable: each pop refills the top from overflow" {
+test "StealableCache: each popBlock refills the top from overflow" {
     inline for (.{ 1, 4 }) |size| {
-        const Storage = LockedStealable(u8, size, 2);
-        try testing.expectEqual(std.atomic.cache_line, @alignOf(Storage));
-        try testing.expectEqual(0, @sizeOf(Storage) % std.atomic.cache_line);
+        const Cache = StealableCache(u8, size, 2);
+        try testing.expectEqual(std.atomic.cache_line, @alignOf(Cache));
+        try testing.expectEqual(0, @sizeOf(Cache) % std.atomic.cache_line);
 
-        var storage: Storage = .{};
-        const owner = storage.owner();
-        const stealer = storage.stealer();
+        var cache: Cache = .{};
+        const owner = cache.owner();
+        const stealer = cache.stealer();
         var entries: [4][size]TestEntry = undefined;
 
         for (0..2) |_| {
-            for (&entries) |*items| owner.push(TestBlock.init(items));
+            for (&entries) |*items| owner.pushBlock(TestBlock.init(items));
 
             // Blocks 0 and 1 are published. Blocks 2 and 3 overflow.
-            try expectBlock(&entries[1], stealer.trySteal().?);
-            try expectBlock(&entries[3], owner.pop().?);
-            try expectBlock(&entries[2], stealer.steal().?);
-            try expectBlock(&entries[0], owner.pop().?);
-            try testing.expectEqual(null, owner.pop());
-            try testing.expectEqual(null, stealer.trySteal());
-            try testing.expectEqual(null, stealer.steal());
+            try expectBlock(&entries[1], stealer.tryStealBlock().?);
+            try expectBlock(&entries[3], owner.popBlock().?);
+            try expectBlock(&entries[2], stealer.stealBlock().?);
+            try expectBlock(&entries[0], owner.popBlock().?);
+            try testing.expectEqual(null, owner.popBlock());
+            try testing.expectEqual(null, stealer.tryStealBlock());
+            try testing.expectEqual(null, stealer.stealBlock());
         }
     }
 }
 
-test "LockedStealable: only the owner can pop with zero capacity" {
-    var storage: LockedStealable(u8, 2, 0) = .{};
-    const owner = storage.owner();
-    const stealer = storage.stealer();
+test "StealableCache: only the owner can pop blocks with zero capacity" {
+    var cache: StealableCache(u8, 2, 0) = .{};
+    const owner = cache.owner();
+    const stealer = cache.stealer();
     var entries: [2][2]TestEntry = undefined;
 
-    for (&entries) |*items| owner.push(TestBlock.init(items));
+    for (&entries) |*items| owner.pushBlock(TestBlock.init(items));
 
-    try testing.expectEqual(null, stealer.trySteal());
-    try testing.expectEqual(null, stealer.steal());
-    try expectBlock(&entries[1], owner.pop().?);
-    try expectBlock(&entries[0], owner.pop().?);
-    try testing.expectEqual(null, owner.pop());
+    try testing.expectEqual(null, stealer.tryStealBlock());
+    try testing.expectEqual(null, stealer.stealBlock());
+    try expectBlock(&entries[1], owner.popBlock().?);
+    try expectBlock(&entries[0], owner.popBlock().?);
+    try testing.expectEqual(null, owner.popBlock());
 }
 
-test "LockedStealable: skip a busy mutex on trySteal and wait on steal" {
-    const Storage = LockedStealable(u8, 1, 1);
+test "StealableCache: tryStealBlock skips a busy mutex and stealBlock waits" {
+    const Cache = StealableCache(u8, 1, 1);
     const Worker = struct {
         tried: std.Io.Event = .unset,
         immediate: ?TestBlock = null,
         waited: ?TestBlock = null,
 
-        fn run(self: *@This(), stealer: Storage.Stealer) void {
-            self.immediate = stealer.trySteal();
+        fn run(self: *@This(), stealer: Cache.Stealer) void {
+            self.immediate = stealer.tryStealBlock();
             self.tried.set(testing.io);
-            self.waited = stealer.steal();
+            self.waited = stealer.stealBlock();
         }
     };
 
-    var storage: Storage = .{};
+    var cache: Cache = .{};
     var entries: [1]TestEntry = undefined;
-    storage.owner().push(TestBlock.init(&entries));
-    storage.lock();
+    cache.owner().pushBlock(TestBlock.init(&entries));
+    cache.lock();
 
     var worker: Worker = .{};
     const thread = try std.Thread.spawn(
         .{},
         Worker.run,
-        .{ &worker, storage.stealer() },
+        .{ &worker, cache.stealer() },
     );
     worker.tried.waitUncancelable(testing.io);
-    storage.mutex.unlock();
+    cache.mutex.unlock();
     thread.join();
 
     try testing.expectEqual(null, worker.immediate);
     try testing.expectEqual(&entries[0], worker.waited.?.head);
-    try testing.expectEqual(null, storage.owner().pop());
+    try testing.expectEqual(null, cache.owner().popBlock());
 }

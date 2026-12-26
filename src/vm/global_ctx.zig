@@ -15,68 +15,144 @@ const Core = @import("core.zig");
 const Config = @import("config.zig").Config;
 const Link = @import("link.zig");
 
-fn BaseHeap(comptime T: type) type {
-    return switch (BuildConfig.heap) {
-        .basic => Memory.BasicHeap(T),
-        .objpool => Memory.ObjPool(T),
+const HeapMode = enum { single, shared, work_stealing };
+
+/// GlobalCtx copies borrow the same two heaps and their memory source.
+fn Heaps(comptime mode: HeapMode) type {
+    const BaseHeap = switch (BuildConfig.heap) {
+        .basic => Memory.BasicHeap,
+        .objpool => Memory.ObjPool,
     };
-}
 
-const work_stealing_options: Memory.WorkStealingOptions = .{
-    .block_size = BuildConfig.block_size,
-    .private_capacity = BuildConfig.private_capacity,
-    .stealable_capacity = BuildConfig.stealable_capacity,
-    .steal_attempts = BuildConfig.steal_attempts,
-};
-
-fn MultiHeap(comptime T: type) type {
-    return switch (BuildConfig.multi_heap) {
-        .shared => Memory.SharedHeap(T, BaseHeap(T)),
-        .work_stealing => Memory.WorkStealingHeap(T, work_stealing_options),
+    const work_stealing_options: Memory.WorkStealingOptions = .{
+        .block_size = BuildConfig.block_size,
+        .private_capacity = BuildConfig.private_capacity,
+        .stealable_capacity = BuildConfig.stealable_capacity,
+        .steal_attempts = BuildConfig.steal_attempts,
     };
-}
 
-/// Keep the owners at stable addresses while GlobalCtx copies borrow their views.
-fn HeapStorage(comptime T: type) type {
-    return union(enum) {
+    return struct {
         const Self = @This();
 
-        single: *BaseHeap(T),
-        multi: *MultiHeap(T),
+        source: Memory.MemorySource,
+        agent_heap: Heap(Agent),
+        name_heap: Heap(Name),
 
-        fn init(gpa: std.mem.Allocator, config: Config) !Self {
-            if (config.getMode() == .singleThread) {
-                const single = try gpa.create(BaseHeap(T));
-                errdefer gpa.destroy(single);
-
-                single.* = try .init(gpa, config.memory.initial_heap_size);
-                return .{ .single = single };
-            }
-
-            const multi = try gpa.create(MultiHeap(T));
-            errdefer gpa.destroy(multi);
-
-            try multi.init(gpa, config.cores_num, config.memory);
-            return .{ .multi = multi };
-        }
-
-        fn deinit(self: Self, gpa: std.mem.Allocator) void {
-            switch (self) {
-                inline else => |storage| {
-                    storage.deinit(gpa);
-                    gpa.destroy(storage);
-                },
-            }
-        }
-
-        fn getVmUser(self: Self) Memory.Heap(T) {
-            return switch (self) {
-                .single => |single| single.heap(),
-                .multi => |multi| multi.getVmUser(),
+        fn Heap(comptime T: type) type {
+            return switch (mode) {
+                .single => BaseHeap(T),
+                .shared => Memory.SharedHeap(T, BaseHeap(T)),
+                .work_stealing => Memory.WorkStealingHeap(
+                    T,
+                    work_stealing_options,
+                ),
             };
+        }
+
+        fn create(gpa: std.mem.Allocator, config: Config) !*Self {
+            const self = try gpa.create(Self);
+            errdefer gpa.destroy(self);
+
+            self.source = .init(gpa, config.memory.max_heap_size);
+            errdefer self.source.deinit();
+
+            const capacity = config.memory.initial_heap_entries;
+
+            switch (mode) {
+                .single => try self.initSingleHeaps(capacity),
+                .shared => try self.initSharedHeaps(capacity),
+                .work_stealing => try self.initWorkStealingHeaps(gpa, config),
+            }
+
+            return self;
+        }
+
+        fn destroy(self: *Self, gpa: std.mem.Allocator) void {
+            const allocator = switch (mode) {
+                .single => self.source.allocator(),
+                .shared => self.source.threadSafeAllocator(),
+                .work_stealing => gpa,
+            };
+
+            self.name_heap.deinit(allocator);
+            self.agent_heap.deinit(allocator);
+            self.source.deinit();
+            gpa.destroy(self);
+        }
+
+        fn initSingleHeaps(self: *Self, capacity: usize) !void {
+            const allocator = self.source.allocator();
+
+            self.agent_heap = try .init(allocator, capacity);
+            errdefer self.agent_heap.deinit(allocator);
+
+            self.name_heap = try .init(allocator, capacity);
+        }
+
+        fn initSharedHeaps(self: *Self, capacity: usize) !void {
+            const allocator = self.source.threadSafeAllocator();
+
+            try self.agent_heap.init(allocator, capacity);
+            errdefer self.agent_heap.deinit(allocator);
+
+            try self.name_heap.init(allocator, capacity);
+        }
+
+        fn initWorkStealingHeaps(
+            self: *Self,
+            gpa: std.mem.Allocator,
+            config: Config,
+        ) !void {
+            const source = &self.source;
+            const cores_num = config.cores_num;
+            const memory = config.memory;
+
+            try self.agent_heap.init(gpa, source, cores_num, memory);
+            errdefer self.agent_heap.deinit(gpa);
+
+            try self.name_heap.init(gpa, source, cores_num, memory);
         }
     };
 }
+
+const HeapStorage = union(enum) {
+    const Self = @This();
+    const Single = Heaps(.single);
+    const Multi = switch (BuildConfig.multi_heap) {
+        .shared => Heaps(.shared),
+        .work_stealing => Heaps(.work_stealing),
+    };
+
+    single: *Single,
+    multi: *Multi,
+
+    fn init(gpa: std.mem.Allocator, config: Config) !Self {
+        return switch (config.getMode()) {
+            .singleThread => .{ .single = try Single.create(gpa, config) },
+            .multiThread => .{ .multi = try Multi.create(gpa, config) },
+        };
+    }
+
+    fn deinit(self: Self, gpa: std.mem.Allocator) void {
+        switch (self) {
+            inline else => |heaps| heaps.destroy(gpa),
+        }
+    }
+
+    fn getAgentHeap(self: Self) Memory.Heap(Agent) {
+        return switch (self) {
+            .single => |heaps| heaps.agent_heap.heap(),
+            .multi => |heaps| heaps.agent_heap.getVmUser(),
+        };
+    }
+
+    fn getNameHeap(self: Self) Memory.Heap(Name) {
+        return switch (self) {
+            .single => |heaps| heaps.name_heap.heap(),
+            .multi => |heaps| heaps.name_heap.getVmUser(),
+        };
+    }
+};
 
 const SingleFetcher = EquationFetcher.ThreeDeque;
 const MultiFetcher = switch (BuildConfig.fetcher) {
@@ -91,17 +167,21 @@ const FetcherStorage = union(enum) {
     multi: *MultiFetcher,
 
     fn init(gpa: std.mem.Allocator, config: Config) !Self {
-        if (config.getMode() == .singleThread) {
-            const single = try gpa.create(SingleFetcher);
-            single.* = .init(gpa);
-            return .{ .single = single };
+        switch (config.getMode()) {
+            .singleThread => {
+                const single = try gpa.create(SingleFetcher);
+                single.* = .init(gpa);
+                return .{ .single = single };
+            },
+
+            .multiThread => {
+                const multi = try gpa.create(MultiFetcher);
+                errdefer gpa.destroy(multi);
+
+                try multi.init(gpa, config.cores_num);
+                return .{ .multi = multi };
+            },
         }
-
-        const multi = try gpa.create(MultiFetcher);
-        errdefer gpa.destroy(multi);
-
-        try multi.init(gpa, config.cores_num);
-        return .{ .multi = multi };
     }
 
     fn deinit(self: Self, gpa: std.mem.Allocator) void {
@@ -126,8 +206,7 @@ const FetcherStorage = union(enum) {
 };
 
 pub const GlobalCtx = struct {
-    agent_storage: HeapStorage(Agent),
-    name_storage: HeapStorage(Name),
+    heap_storage: HeapStorage,
     fetcher_storage: FetcherStorage,
 
     agent_heap: Memory.Heap(Agent),
@@ -138,36 +217,35 @@ pub const GlobalCtx = struct {
     vm_local_taken: bool = false,
 
     pub fn init(runtime: *Runtime, config: Config) !GlobalCtx {
-        const gpa = runtime.gpa;
-        const agent_storage = try HeapStorage(Agent).init(gpa, config);
-        errdefer agent_storage.deinit(gpa);
+        return initStorage(runtime.gpa, config);
+    }
 
-        const name_storage = try HeapStorage(Name).init(gpa, config);
-        errdefer name_storage.deinit(gpa);
+    fn initStorage(gpa: std.mem.Allocator, config: Config) !GlobalCtx {
+        const heap_storage = try HeapStorage.init(gpa, config);
+        errdefer heap_storage.deinit(gpa);
 
         const fetcher_storage = try FetcherStorage.init(gpa, config);
 
         return .{
-            .agent_storage = agent_storage,
-            .name_storage = name_storage,
+            .heap_storage = heap_storage,
             .fetcher_storage = fetcher_storage,
 
-            .agent_heap = agent_storage.getVmUser(),
-            .name_heap = name_storage.getVmUser(),
+            .agent_heap = heap_storage.getAgentHeap(),
+            .name_heap = heap_storage.getNameHeap(),
             .equation_fetcher = fetcher_storage.getVmUser(),
         };
     }
 
     pub fn deinit(self: *GlobalCtx, gpa: std.mem.Allocator) void {
         self.fetcher_storage.deinit(gpa);
-        self.name_storage.deinit(gpa);
-        self.agent_storage.deinit(gpa);
+        self.heap_storage.deinit(gpa);
     }
 
     pub fn createLocalCtx(self: GlobalCtx, index: usize) Core.LocalCtx {
+        const heaps = self.heap_storage.multi;
         return .{
-            .agent_heap = self.agent_storage.multi.getUser(index),
-            .name_heap = self.name_storage.multi.getUser(index),
+            .agent_heap = heaps.agent_heap.getUser(index),
+            .name_heap = heaps.name_heap.getUser(index),
             .equation_fetcher = self.fetcher_storage.multi.getUser(index),
         };
     }
@@ -216,14 +294,15 @@ pub const GlobalCtx = struct {
 
     /// Allow the test VM to create root equations without growing the heap.
     pub fn testConfig() Config {
-        const size = if (BuildConfig.multi_heap == .work_stealing)
-            @max(64, 2 * MultiHeap(Agent).private_entries_limit + 8)
+        const AgentHeap = HeapStorage.Multi.Heap(Agent);
+        const initial_entries = if (BuildConfig.multi_heap == .work_stealing)
+            @max(64, 2 * AgentHeap.private_entries_limit + 8)
         else
             64;
 
         return .{
             .cores_num = 2,
-            .memory = .{ .initial_heap_size = size, .region_size = size },
+            .memory = .{ .initial_heap_entries = initial_entries },
         };
     }
 };
@@ -265,19 +344,21 @@ test "fixed heaps use only the initial capacity" {
     const gpa = std.testing.allocator;
 
     for (1..3) |count| {
-        if (count > 1 and BuildConfig.multi_heap == .work_stealing) continue;
+        if (count > 1 and BuildConfig.multi_heap == .work_stealing) {
+            continue;
+        }
 
-        const storage = try HeapStorage(Agent).init(gpa, .{
+        const config = Config{
             .cores_num = count,
             .memory = .{
-                .initial_heap_size = 1,
-                .max_heap_size = 0,
-                .region_size = 0,
+                .initial_heap_entries = 1,
+                .blocks_per_region = 0,
             },
-        });
+        };
+        const storage = try HeapStorage.init(gpa, config);
         defer storage.deinit(gpa);
 
-        const heap = storage.getVmUser();
+        const heap = storage.getAgentHeap();
         const agent = try heap.allocOne();
         try std.testing.expectError(error.OutOfMemory, heap.allocOne());
         heap.freeOne(agent);
@@ -285,15 +366,14 @@ test "fixed heaps use only the initial capacity" {
 }
 
 fn testStorageAllocation(gpa: std.mem.Allocator, config: Config) !void {
-    const name_storage = try HeapStorage(Name).init(gpa, config);
-    defer name_storage.deinit(gpa);
-
-    const fetcher_storage = try FetcherStorage.init(gpa, config);
-    defer fetcher_storage.deinit(gpa);
+    var ctx = try GlobalCtx.initStorage(gpa, config);
+    defer ctx.deinit(gpa);
 
     var agents: [2]Agent = undefined;
-    const fetcher = fetcher_storage.getVmUser();
-    try fetcher.push(.{ .lhs = AgentRef.fromPtr(&agents[0]), .rhs = AgentRef.fromPtr(&agents[1]) });
+    try ctx.pushNormalizedEquation(.{
+        .lhs = AgentRef.fromPtr(&agents[0]),
+        .rhs = AgentRef.fromPtr(&agents[1]),
+    });
 }
 
 test "heap and fetcher storage release partial allocations in both execution modes" {
@@ -305,6 +385,55 @@ test "heap and fetcher storage release partial allocations in both execution mod
             std.testing.allocator,
             testStorageAllocation,
             .{config},
+        );
+    }
+}
+
+// Measure the actual entry buffers independently of the source's accounting.
+fn totalEntryBytes(agents: anytype, names: anytype) usize {
+    return std.mem.sliceAsBytes(agents).len + std.mem.sliceAsBytes(names).len;
+}
+
+fn getInitialHeapBytes(gpa: std.mem.Allocator, config: Config) !usize {
+    const storage = try HeapStorage.init(gpa, config);
+    defer storage.deinit(gpa);
+
+    return switch (storage) {
+        .single => |heaps| totalEntryBytes(
+            heaps.agent_heap.entries,
+            heaps.name_heap.entries,
+        ),
+        .multi => |heaps| switch (BuildConfig.multi_heap) {
+            .shared => totalEntryBytes(
+                heaps.agent_heap.inner_heap.entries,
+                heaps.name_heap.inner_heap.entries,
+            ),
+            .work_stealing => totalEntryBytes(
+                heaps.agent_heap.global_pool.regions.items[0].entries,
+                heaps.name_heap.global_pool.regions.items[0].entries,
+            ),
+        },
+    };
+}
+
+test "GlobalCtx: the byte limit must cover both initial heaps together" {
+    const gpa = std.testing.allocator;
+
+    for (1..3) |count| {
+        var config = GlobalCtx.testConfig();
+        config.cores_num = count;
+
+        const required = try getInitialHeapBytes(gpa, config);
+        config.memory.max_heap_size = required;
+
+        var ctx = try GlobalCtx.initStorage(gpa, config);
+        defer ctx.deinit(gpa);
+
+        // Only the second heap falls short.
+        config.memory.max_heap_size = required - 1;
+        try std.testing.expectError(
+            error.OutOfMemory,
+            GlobalCtx.initStorage(gpa, config),
         );
     }
 }

@@ -9,21 +9,46 @@ const BuildConfig = @import("config");
 
 const clap = @import("clap");
 
-const interaction_profiler = if (Profiler.profile_memory) "--profiling-window <usize>     Specify window between profiling prints.\n" else "";
+const interaction_profiler = if (Profiler.profile_memory)
+    "    --profiling-window <usize>      Window between profiling prints.\n"
+else
+    "";
 
-const export_results = if (Profiler.any_analysis) "--export-csv-dir <str>         Specify directory to export profiling data.\n" else "";
+const export_results = if (Profiler.any_analysis)
+    "    --export-csv-dir <str>          Directory for profiling data.\n"
+else
+    "";
 
 const help =
-    \\-h, --help                     Display this help and exit.
-    \\-t, --threads <usize>          Specify number of threads to be run on. Profiling supports only 1. Default: 1
-    \\-m, --heap-size <usize>        Entries per heap (growing: 2048, fixed: 1024).
-    \\    --max-heap-size <usize>    Work-stealing limit per heap (default: unlimited).
-    \\    --region-size <usize>      Work-stealing growth step (default: initial size).
-    \\-f, --filepath <str>           Specify file to be interpreted.
-    \\-w, --warmup                   In multiThread mode, have the main core take a first pass at reducing equations before handing off to the worker cores.
+    \\-h, --help                          Display this help and exit.
+    \\-t, --threads <usize>               Threads (default 1, profiling requires 1).
+    \\-m, --initial-heap-entries <usize>  Entries per heap (2048 growing, 1024 fixed).
+    \\    --max-heap-size <bytes>         Shared limit (K=KiB, M=MiB, default unlimited).
+    \\    --blocks-per-region <usize>     Max blocks per new region (default -m entries).
+    \\-f, --filepath <str>                File to interpret.
+    \\-w, --warmup                        Warmup (currently unsupported).
     \\
 ++ export_results ++ interaction_profiler ++ "\n";
 const params = clap.parseParamsComptime(help);
+const parsers = .{
+    .str = clap.parsers.default.str,
+    .usize = clap.parsers.default.usize,
+    .bytes = parseBytes,
+};
+
+fn parseBytes(value: []const u8) std.fmt.ParseIntError!usize {
+    const parse = clap.parsers.default.usize;
+
+    if (std.mem.cutSuffix(u8, value, "K")) |number| {
+        return std.math.mul(usize, try parse(number), 1024);
+    }
+
+    if (std.mem.cutSuffix(u8, value, "M")) |number| {
+        return std.math.mul(usize, try parse(number), 1024 * 1024);
+    }
+
+    return parse(value);
+}
 
 pub const std_options: std.Options = .{
     .log_scope_levels = &.{
@@ -42,7 +67,7 @@ pub fn main(init: std.process.Init) !void {
     const io = sthreaded.io();
 
     var diag = clap.Diagnostic{};
-    var res = clap.parse(clap.Help, &params, clap.parsers.default, init.minimal.args, .{
+    var res = clap.parse(clap.Help, &params, parsers, init.minimal.args, .{
         .diagnostic = &diag,
         .allocator = init.gpa,
     }) catch |err| {
@@ -122,13 +147,14 @@ pub fn main(init: std.process.Init) !void {
 
     const cores = res.args.threads orelse DEFAULT_CORES_NUM;
     const growing = cores > 1 and BuildConfig.multi_heap == .work_stealing;
-    const default_size: usize = if (growing) 2048 else 1024;
-    const initial = res.args.@"heap-size" orelse default_size;
+    const default_entries: usize = if (growing) 2048 else 1024;
+    const initial_entries = res.args.@"initial-heap-entries" orelse
+        default_entries;
     const vm_cfg: VM.Config = .{
         .memory = .{
-            .initial_heap_size = initial,
+            .initial_heap_entries = initial_entries,
             .max_heap_size = res.args.@"max-heap-size",
-            .region_size = res.args.@"region-size" orelse initial,
+            .blocks_per_region = res.args.@"blocks-per-region",
         },
         .cores_num = cores,
         .warmup = res.args.warmup != 0,
@@ -152,6 +178,17 @@ pub fn main(init: std.process.Init) !void {
 
         return err;
     };
+}
+
+test "byte limits accept raw bytes and binary K and M suffixes" {
+    const testing = std.testing;
+    try testing.expectEqual(512, try parseBytes("512"));
+    try testing.expectEqual(2048, try parseBytes("2K"));
+    try testing.expectEqual(67_108_864, try parseBytes("64M"));
+    try testing.expectError(error.InvalidCharacter, parseBytes("M"));
+
+    const too_large = std.fmt.comptimePrint("{d}K", .{std.math.maxInt(usize)});
+    try testing.expectError(error.Overflow, parseBytes(too_large));
 }
 
 test "test modules" {

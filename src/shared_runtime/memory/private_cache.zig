@@ -3,26 +3,29 @@ const assert = std.debug.assert;
 
 /// Only the owner accesses this ring. The cursor points to the newest
 /// block, the only one that can be partial. Older blocks precede it.
-pub fn Private(
+pub fn PrivateCache(
     comptime T: type,
     comptime block_size: usize,
-    comptime private_capacity: usize,
+    comptime capacity: usize,
 ) type {
-    if (block_size == 0) @compileError("block_size must be positive");
+    if (block_size == 0) {
+        @compileError("block_size must be positive");
+    }
 
     const size: comptime_int = block_size;
-    const capacity: comptime_int = private_capacity;
-    const limit = capacity * size + (size - 1);
+    const full_blocks: comptime_int = capacity;
+    const limit = full_blocks * size + (size - 1);
 
-    if (limit > std.math.maxInt(usize))
-        @compileError("private entry count exceeds usize");
+    if (limit > std.math.maxInt(usize)) {
+        @compileError("private cache entry count exceeds usize");
+    }
 
     return struct {
         const Self = @This();
         const Entry = @import("entry.zig").Entry(T);
         const Block = @import("block.zig").Block(T);
 
-        const slots = private_capacity + 1;
+        const slots = capacity + 1;
         pub const entries_limit = limit;
 
         blocks: [slots]?Block,
@@ -33,7 +36,10 @@ pub fn Private(
         }
 
         fn activeBlock(self: *Self) ?*Block {
-            if (self.blocks[self.cursor]) |*block| return block;
+            if (self.blocks[self.cursor]) |*block| {
+                return block;
+            }
+
             return null;
         }
 
@@ -43,7 +49,7 @@ pub fn Private(
 
             if (block.count == 1) {
                 self.blocks[self.cursor] = null;
-                self.cursor = (self.cursor + private_capacity) % slots;
+                self.cursor = (self.cursor + capacity) % slots;
             } else {
                 block.head = entry.next.?;
                 block.count -= 1;
@@ -109,53 +115,53 @@ fn expectPair(block: TestBlock, head: *TestEntry, tail: *TestEntry) !void {
     try std.testing.expectEqual(null, tail.next);
 }
 
-test "Private: filling the last slot evicts the oldest block across wraparound" {
+test "PrivateCache: evict the oldest block across wraparound" {
     var entries: [8]TestEntry = undefined;
-    var ring = Private(u8, 2, 2).init();
+    var cache = PrivateCache(u8, 2, 2).init();
 
-    try std.testing.expectEqual(null, ring.allocOne());
-    ring.pushBlock(TestBlock.init(entries[0..2]));
+    try std.testing.expectEqual(null, cache.allocOne());
+    cache.pushBlock(TestBlock.init(entries[0..2]));
 
     for (entries[2..5]) |*entry| {
-        try std.testing.expectEqual(null, ring.freeOne(entry));
+        try std.testing.expectEqual(null, cache.freeOne(entry));
     }
 
-    try expectPair(ring.freeOne(&entries[5]).?, &entries[0], &entries[1]);
+    try expectPair(cache.freeOne(&entries[5]).?, &entries[0], &entries[1]);
 
     // Reuse the slot vacated by the first eviction.
-    try std.testing.expectEqual(null, ring.freeOne(&entries[6]));
-    try expectPair(ring.freeOne(&entries[7]).?, &entries[3], &entries[2]);
+    try std.testing.expectEqual(null, cache.freeOne(&entries[6]));
+    try expectPair(cache.freeOne(&entries[7]).?, &entries[3], &entries[2]);
 
     for ([_]usize{ 7, 6, 5, 4 }) |index| {
-        try std.testing.expectEqual(&entries[index], ring.allocOne());
+        try std.testing.expectEqual(&entries[index], cache.allocOne());
     }
 
-    try std.testing.expectEqual(null, ring.allocOne());
+    try std.testing.expectEqual(null, cache.allocOne());
 }
 
-test "Private: zero capacity keeps only the partial block" {
+test "PrivateCache: zero capacity keeps only the partial block" {
     var entries: [2]TestEntry = undefined;
-    var ring = Private(u8, 2, 0).init();
+    var cache = PrivateCache(u8, 2, 0).init();
 
-    try std.testing.expectEqual(null, ring.freeOne(&entries[0]));
-    try std.testing.expectEqual(&entries[0], ring.allocOne());
+    try std.testing.expectEqual(null, cache.freeOne(&entries[0]));
+    try std.testing.expectEqual(&entries[0], cache.allocOne());
 
-    try std.testing.expectEqual(null, ring.freeOne(&entries[0]));
-    try expectPair(ring.freeOne(&entries[1]).?, &entries[1], &entries[0]);
-    try std.testing.expectEqual(null, ring.allocOne());
+    try std.testing.expectEqual(null, cache.freeOne(&entries[0]));
+    try expectPair(cache.freeOne(&entries[1]).?, &entries[1], &entries[0]);
+    try std.testing.expectEqual(null, cache.allocOne());
 }
 
-test "Private: refill an empty ring with zero private capacity" {
+test "PrivateCache: refill an empty cache with zero capacity" {
     var entries: [4]TestEntry = undefined;
-    var ring = Private(u8, 4, 0).init();
+    var cache = PrivateCache(u8, 4, 0).init();
 
     for (1..entries.len + 1) |count| {
-        ring.pushBlock(TestBlock.init(entries[0..count]));
+        cache.pushBlock(TestBlock.init(entries[0..count]));
 
         for (entries[0..count]) |*entry| {
-            try std.testing.expectEqual(entry, ring.allocOne());
+            try std.testing.expectEqual(entry, cache.allocOne());
         }
 
-        try std.testing.expectEqual(null, ring.allocOne());
+        try std.testing.expectEqual(null, cache.allocOne());
     }
 }

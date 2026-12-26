@@ -9,15 +9,38 @@ An **entry** holds one value or, when free, a pointer to the next free entry.
 
 A **block** is a linked list of free entries. Cores transfer whole blocks.
 
-A **region** is a contiguous range of entries.
+A **region** owns a contiguous array of entries. It supplies the entries
+for one block at a time. As cores free entries, a cache can combine entries
+from different regions into a single block.
+
+The VM keeps both heaps and one **MemorySource** together at a stable
+address. Each `GlobalPool` keeps a pointer to the source for later growth.
+The VM destroys the source after both heaps have released their entry arrays.
+
+`-m N` (`--initial-heap-entries N`) reserves space for `N` agents and
+`N` names at startup. The two entry types can differ in size.
+
+The VM passes `--max-heap-size` to the source as a shared byte limit.
+For example, `64M`, `65536K` and `67108864` all set a limit of 64 MiB.
+
+Without a limit, the source skips byte accounting. A limit of zero permits
+only empty buffers. The budget counts the full entry arrays, including free
+entries. Metadata, equation queues and allocator overhead are outside the
+limit.
+
+Fixed heaps (`BasicHeap` and `ObjPool`) allocate their entire capacity at
+startup through a `std.mem.Allocator`. Single-threaded heaps use
+`source.allocator()` and shared heaps use `source.threadSafeAllocator()`.
+Work-stealing pools call `alloc`, `allocAtMost` and `free` on the source
+directly. All three paths share the same byte budget.
 
 ## 2. Work-stealing heap
 
 Each core has two caches per heap.
 
-- **Private** holds free entries for the owning core. Only the active block
+- **PrivateCache** holds free entries for the owning core. Only the active block
   can be partially full.
-- **Stealable** holds full blocks that other cores can steal.
+- **StealableCache** holds full blocks that other cores can steal.
 
 All cores share one **GlobalPool** per heap.
 
@@ -35,7 +58,7 @@ This example uses three entries per block.
   |              |  o           |             |              |  o           |
   |              |              |             |              |              |
   |  +-----------------------+  |             |  +-----------------------+  |
-+--->|        Private        |  |             |  |        Private        |<---+
++--->|     PrivateCache      |  |             |  |     PrivateCache      |<---+
 | |  |                       |  |             |  |                       |  | |
 | |  |   active   [o o -]    |  |             |  |   active   [o - -]    |  | |
 | |  |   reserve  [o o o]    |  |             |  |   reserve  [o o o]    |  | |
@@ -44,7 +67,7 @@ This example uses three entries per block.
 | |              |  [o o o]     |             |              |  [o o o]     | |
 | |              |              |             |              |              | |
 | |  +-----------------------+  |             |  +-----------------------+  | |
-| |  |       Stealable       |  |             |  |       Stealable       |  | |
+| |  |    StealableCache     |  |             |  |    StealableCache     |  | |
 | |  |                       |  |             |  |                       |  | |
 | |  |        [o o o]        |  |    steal    |  |        [o o o]        |  | |
 | |  |        [o o o]        |<----------------->|        [o o o]        |  | |
@@ -57,11 +80,11 @@ This example uses three entries per block.
 +---------------------------|      GlobalPool     |---------------------------+
                             +---------------------+
                                        ^
-                                       |  region
+                                       |  []Entry
                                        |
-                            +---------------------+
-                            |     MemorySource    |
-                            +---------------------+
+                            +---------------------+      []Entry
+                            |     MemorySource    |----> Other heap's
+                            +---------------------+      GlobalPool
 
     o             Free entry
     -             Unavailable entry
@@ -87,11 +110,39 @@ fills up, the oldest full block moves to the local stealable cache.
 
 ### 2.3. Global pool
 
-The pool distributes one block at a time. The last block in a region may
-be partial. Once the region is exhausted, the pool requests another from
-`MemorySource`. Regions remain allocated until heap destruction.
+For a nonzero initial capacity, the pool creates one region of exactly that
+size with `alloc(Entry, count)`. Before workers start, the heap checks that
+all private caches fit. It fills them with `reserveInitialBlock(count)`,
+which takes entries only from the initial region and requires no lock.
+A pool with zero initial capacity starts empty.
+
+During execution, `allocBlock()` reserves entries from the last `Region`
+in the list. Each reservation advances the region's offset. A short tail
+becomes a partial block. If the pool is empty or the last region is full,
+`grow()` requests up to the configured growth step with
+`allocAtMost(Entry, count)`.
+
+`--blocks-per-region N` limits each new region to `N × block_size` entries.
+Without this option, the pool grows by up to `-m` entries without rounding
+to a block boundary. The source uses the entry type to determine how many
+whole entries fit in the remaining byte budget. A remainder too small for
+an agent may still fit a name.
+
+Each region keeps its original slice and frees it at heap destruction.
+`freeOne()` makes space available for reuse within the same heap.
 
 ## 3. Synchronization
 
-Private caches require no synchronization. Each stealable cache and the
-global pool have separate mutexes.
+Only the owning core accesses its `PrivateCache`, so it needs no lock.
+Each `StealableCache` has its own mutex. The owner uses `pushBlock()` and
+`popBlock()`. Peers use `tryStealBlock()` to skip a busy cache or
+`stealBlock()` to wait for the lock. The `GlobalPool` has a separate mutex.
+
+While workers run, each pool can hand out blocks from its existing region
+using only its own mutex. During growth, `allocAtMost` holds the source
+mutex while choosing the entry count, allocating the buffer and charging
+the budget. This keeps both pools within the same limit.
+
+`threadSafeAllocator()` holds the same source mutex during allocation and
+free. The plain `allocator()` and direct `alloc` and `free` calls skip
+locking and require exclusive access to the source.

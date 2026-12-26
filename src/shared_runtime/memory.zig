@@ -2,6 +2,7 @@ const std = @import("std");
 
 const Types = @import("types.zig");
 
+pub const MemorySource = @import("memory/memory_source.zig");
 pub const BasicHeap = @import("memory/basic.zig").BasicHeap;
 pub const LockedHeap = @import("memory/locked.zig").LockedHeap;
 pub const ObjPool = @import("memory/objpool.zig").ObjPool;
@@ -11,11 +12,13 @@ pub const WorkStealingOptions = WorkStealing.Options;
 
 pub const HeapKind = enum { basic, objpool };
 
-/// Sizes count entries per heap. Fixed-size heaps use only initial_heap_size.
 pub const Config = struct {
-    initial_heap_size: usize,
+    /// Initial entries in each heap. Fixed heaps keep this capacity.
+    initial_heap_entries: usize,
+    /// Combined byte limit for the entry arrays of both heaps.
     max_heap_size: ?usize = null,
-    region_size: usize,
+    /// Work-stealing growth step. Defaults to the initial entry count.
+    blocks_per_region: ?usize = null,
 };
 
 pub const max_agent_structure_ids = 1024;
@@ -80,27 +83,26 @@ pub fn Heap(comptime T: type) type {
     };
 }
 
-/// Owns one base heap shared by the VM and all workers.
-/// Initialize in place because LockedHeap borrows the storage.
-pub fn SharedHeap(comptime T: type, comptime Storage: type) type {
+/// Owns one heap shared by the VM and all workers.
+/// Initialize in place because LockedHeap borrows the inner heap.
+pub fn SharedHeap(comptime T: type, comptime InnerHeap: type) type {
     return struct {
         const Self = @This();
 
-        storage: Storage,
+        inner_heap: InnerHeap,
         locked: LockedHeap(T),
 
         pub fn init(
             self: *Self,
             gpa: std.mem.Allocator,
-            _: usize,
-            config: Config,
+            capacity: usize,
         ) !void {
-            self.storage = try .init(gpa, config.initial_heap_size);
-            self.locked = .init(self.storage.heap());
+            self.inner_heap = try .init(gpa, capacity);
+            self.locked = .init(self.inner_heap.heap());
         }
 
         pub fn deinit(self: *Self, gpa: std.mem.Allocator) void {
-            self.storage.deinit(gpa);
+            self.inner_heap.deinit(gpa);
         }
 
         pub fn getUser(self: *Self, _: usize) Heap(T) {
@@ -116,9 +118,9 @@ pub fn SharedHeap(comptime T: type, comptime Storage: type) type {
 test "SharedHeap: the VM and all workers use the same heap" {
     const gpa = std.testing.allocator;
 
-    inline for (.{ BasicHeap(u32), ObjPool(u32) }) |Storage| {
-        var pool: SharedHeap(u32, Storage) = undefined;
-        try pool.init(gpa, 2, .{ .initial_heap_size = 1, .region_size = 1 });
+    inline for (.{ BasicHeap(u32), ObjPool(u32) }) |InnerHeap| {
+        var pool: SharedHeap(u32, InnerHeap) = undefined;
+        try pool.init(gpa, 1);
         defer pool.deinit(gpa);
 
         const vm = pool.getVmUser();
@@ -136,8 +138,8 @@ test "SharedHeap: the VM and all workers use the same heap" {
 }
 
 test {
-    _ = .{ BasicHeap, LockedHeap, ObjPool, WorkStealingHeap };
-    _ = @import("memory/private.zig");
+    _ = .{ MemorySource, BasicHeap, LockedHeap, ObjPool, WorkStealingHeap };
+    _ = @import("memory/private_cache.zig");
     _ = @import("memory/global_pool.zig");
-    _ = @import("memory/locked_stealable.zig");
+    _ = @import("memory/stealable_cache.zig");
 }
