@@ -199,6 +199,15 @@ pub const Multi = struct {
     pub fn start(self: *Multi) !void {
         std.debug.assert(!self.hasCoreThreads());
 
+        // A previous run joined its workers. Only the VM owns their
+        // channels and controls until the replacement threads start.
+        if (self.state == .exit) {
+            for (self.slots) |*slot| {
+                slot.sig_ch.* = .init();
+                slot.ctrl.* = .init(slot.sig_ch, self.bell);
+            }
+        }
+
         errdefer self.exit();
         try self.spawnCoreThreads();
         try self.transit(.stop);
