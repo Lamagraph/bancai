@@ -102,7 +102,7 @@ pub fn BasicHeap(comptime T: type) type {
             if (BuildConfig.debug_printing.print_memory_usage) {
                 const self: *Self = @ptrCast(@alignCast(ctx));
                 const used = self.entries.len - self.free_count;
-                defer self.peak = 0;
+                defer self.peak = used;
 
                 return .{
                     .used = used,

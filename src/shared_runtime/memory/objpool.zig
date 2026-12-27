@@ -72,7 +72,7 @@ pub fn ObjPool(comptime T: type) type {
         fn getUsage(ctx: *anyopaque) Usage {
             if (BuildConfig.debug_printing.print_memory_usage) {
                 const self: *Self = @ptrCast(@alignCast(ctx));
-                defer self.peak = 0;
+                defer self.peak = self.capacity - self.free_count;
 
                 return .{
                     .free = self.free_count,
