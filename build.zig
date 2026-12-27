@@ -138,17 +138,20 @@ pub fn build(b: *std.Build) void {
 
     const mod_ast = b.addModule("ast", .{
         .target = target,
+        .optimize = optimize,
         .root_source_file = b.path("src/ast/ast.zig"),
     });
 
     const mod_debug = b.addModule("debug", .{
         .target = target,
+        .optimize = optimize,
         .root_source_file = b.path("src/debug.zig"),
     });
 
     const mod_profiler = b.addModule("profiler", .{
         .root_source_file = b.path("src/profiler/profiler.zig"),
         .target = target,
+        .optimize = optimize,
         .imports = &.{
             .{ .name = "debug", .module = mod_debug },
         },
@@ -157,6 +160,7 @@ pub fn build(b: *std.Build) void {
     const mod_shared_runtime = b.addModule("shared_runtime", .{
         .root_source_file = b.path("src/shared_runtime/runtime.zig"),
         .target = target,
+        .optimize = optimize,
         .imports = &.{
             .{ .name = "debug", .module = mod_debug },
             .{ .name = "ast", .module = mod_ast },
@@ -166,6 +170,7 @@ pub fn build(b: *std.Build) void {
     const mod_compilation = b.addModule("compilation", .{
         .root_source_file = b.path("src/compilation/compilation.zig"),
         .target = target,
+        .optimize = optimize,
         .imports = &.{
             .{ .name = "ast", .module = mod_ast },
             .{ .name = "profiler", .module = mod_profiler },
@@ -176,6 +181,7 @@ pub fn build(b: *std.Build) void {
     const mod_vm = b.addModule("vm", .{
         .root_source_file = b.path("src/vm/vm.zig"),
         .target = target,
+        .optimize = optimize,
         .imports = &.{
             .{ .name = "compilation", .module = mod_compilation },
             .{ .name = "ast", .module = mod_ast },
