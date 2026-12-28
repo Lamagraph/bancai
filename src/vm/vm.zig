@@ -47,6 +47,7 @@ runtime: *Runtime,
 
 main_core: Core,
 vmode: VMode,
+reduction_failed: bool = false,
 
 const VMode = union(enum) {
     const Single = void;
@@ -355,7 +356,11 @@ fn finishReduction(self: *Self) void {
     self.profiler.reportStatement(usage);
 }
 
+/// A failed reduction can leave pending equations in the queues.
+/// Only a fresh VM can safely start another program in that case.
 pub fn runProgram(self: *Self, program: AST.Program) !void {
+    if (self.reduction_failed) return error.PreviousReductionFailed;
+
     defer self.printCoreStats();
     try self.startCores();
     defer self.stopCores();
@@ -369,6 +374,11 @@ pub fn runProgram(self: *Self, program: AST.Program) !void {
             .active_pair => |ap| {
                 const root_pair = try self.prepareActivePair(ap) orelse continue;
                 self.profiler.startReduction(root_pair);
+                errdefer {
+                    self.reduction_failed = true;
+                    self.profiler.resetStatement();
+                }
+
                 try self.execActivePair();
                 self.finishReduction();
             },
