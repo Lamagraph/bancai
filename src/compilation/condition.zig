@@ -311,6 +311,9 @@ pub fn compile(
     errdefer context.deinit();
 
     const res = try compileCondition(&context, expr_node);
+
+    if (context.scope.free_idx > Scope.register_count) return error.TooManyRegisters;
+
     try context.putInstruction(.get_result(res.result));
 
     if (Config.debug_printing.print_compiled_instructions) {

@@ -8,7 +8,10 @@ const Diagnostic = @import("compilation.zig").Diagnostic;
 
 const Scope = @This();
 
-pub const RegisterId = u8;
+// A rule can construct a pair of agents with all their auxiliary ports.
+const max_ports = @import("config").max_ports;
+pub const register_count = @max(256, 2 * (max_ports + 1));
+pub const RegisterId = if (register_count <= 256) u8 else u16;
 
 pub const NameInfo = struct {
     location: RegisterId,
@@ -18,18 +21,20 @@ pub const NameInfo = struct {
 };
 
 map: std.StringHashMap(NameInfo),
-free_idx: RegisterId,
+free_idx: usize,
 
-pub fn getFree(self: *Scope) RegisterId {
+pub fn getFree(self: *Scope) !RegisterId {
+    if (self.free_idx == register_count) return error.TooManyRegisters;
+
     defer self.free_idx += 1;
-    return self.free_idx;
+    return @intCast(self.free_idx);
 }
 
 pub fn associate(self: *Scope, name: []const u8, tslice: TokenSlice, is_num_name: bool) !*NameInfo {
     if (self.map.get(name)) |_| {
         return error.ValueExists;
     } else {
-        const val = self.getFree();
+        const val = try self.getFree();
         const info = NameInfo{ .location = val, .token_slice = tslice, .num_name = is_num_name };
         const result = try self.map.getOrPutValue(name, info);
         return result.value_ptr;

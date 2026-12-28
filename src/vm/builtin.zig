@@ -39,6 +39,7 @@ pub const BuiltinNameMap = comptime_init: {
     kvs[0] = .{ number_builtin_ident, number_id };
 
     for (builtin_agents, 1..) |builtin_ag, idx| {
+        std.debug.assert(builtin_ag.arity <= Types.max_ports);
         kvs[idx] = .{ builtin_ag.name, @as(Agent.Id, @intCast(idx)) };
     }
     break :comptime_init std.StaticStringMap(Agent.Id).initComptime(&kvs);

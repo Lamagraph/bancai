@@ -84,6 +84,21 @@ fn addMultithreadingOptions(
     options.addOption(bool, "check_name_arrivals", check_name_arrivals);
 }
 
+fn addAgentOptions(b: *std.Build, options: *std.Build.Step.Options) void {
+    const max_ports = b.option(
+        usize,
+        "max_ports",
+        "Maximum auxiliary ports per agent (10 to 255, default: 10)",
+    ) orelse 10;
+
+    if (max_ports < 10 or max_ports > std.math.maxInt(u8)) {
+        std.log.err("-Dmax_ports must fit Tuple10 and a u8 arity (10 to 255)", .{});
+        b.invalid_user_input = true;
+    }
+
+    options.addOption(usize, "max_ports", max_ports);
+}
+
 fn addHeapOptions(b: *std.Build, options: *std.Build.Step.Options) void {
     const heap = b.option(HeapKind, "heap", "Fixed-size heap (default: objpool)") orelse
         .objpool;
@@ -242,6 +257,7 @@ pub fn build(b: *std.Build) void {
     const options = b.addOptions();
     options.addOption(DebugPrintConfig, "debug_printing", debug_printing);
 
+    addAgentOptions(b, options);
     addHeapOptions(b, options);
     addMultithreadingOptions(b, options, optimize);
 

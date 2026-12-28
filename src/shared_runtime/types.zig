@@ -5,9 +5,9 @@ const Config = @import("config");
 
 const memory = @import("memory.zig");
 
-pub const number_of_ports = 10;
+pub const max_ports = Config.max_ports;
 
-pub const Ports = [number_of_ports]Value;
+pub const Ports = [max_ports]Value;
 
 pub const Agent = struct {
     id: Id align(@alignOf(Ports)),

@@ -40,7 +40,7 @@ const Self = Core;
 
 const log = std.log.scoped(.core);
 
-const number_of_registers = 256;
+const number_of_registers = Instruction.register_count;
 
 id: CoreId,
 mode: CoreMode,
