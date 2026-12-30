@@ -134,7 +134,7 @@ pub fn evalEquation(c: *Core, eq: Equation) !void {
     defer {
         if (Config.debug_printing.benchmark) {
             if (c.profiler) |profiler| {
-                profiler.recordInteraction(c.local_ctx.profiled_heap);
+                profiler.recordInteraction(c.local_ctx.agent_heap.profiledHeap());
             }
         }
     }

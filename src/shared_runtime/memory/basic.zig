@@ -72,6 +72,8 @@ pub fn BasicHeap(comptime T: type) type {
         }
 
         fn findFree(self: *Self) ?usize {
+            if (self.free_count == 0) return null;
+
             for (self.free_idx..self.capacity) |idx|
                 if (self.entries[idx] == .free) return idx;
 

@@ -1,6 +1,7 @@
 const std = @import("std");
 const Memory = @import("src/shared_runtime/memory.zig");
-const HeapKind = Memory.HeapKind;
+
+const BaseHeapKind = enum { basic, growing, objpool };
 const MultiHeapKind = enum { shared, work_stealing };
 
 const FetcherKind = enum { shared, work_stealing };
@@ -84,7 +85,11 @@ fn addMultithreadingOptions(
     options.addOption(bool, "check_name_arrivals", check_name_arrivals);
 }
 
-fn addAgentOptions(b: *std.Build, options: *std.Build.Step.Options) void {
+fn addAgentOptions(
+    b: *std.Build,
+    options: *std.Build.Step.Options,
+    print_memory_usage: bool,
+) void {
     const max_ports = b.option(
         usize,
         "max_ports",
@@ -96,13 +101,59 @@ fn addAgentOptions(b: *std.Build, options: *std.Build.Step.Options) void {
         b.invalid_user_input = true;
     }
 
+    const max_classes = @min(15, max_ports);
+    const agent_classes = b.option(
+        usize,
+        "agent_classes",
+        "Evenly spaced agent capacities (1 to min(15, max_ports), default: 5)",
+    ) orelse 5;
+
+    if (agent_classes == 0 or agent_classes > max_classes) {
+        std.log.err(
+            "-Dagent_classes must be between 1 and {d} for -Dmax_ports={d}",
+            .{ max_classes, max_ports },
+        );
+        b.invalid_user_input = true;
+    }
+
+    if (print_memory_usage and agent_classes != 1) {
+        std.log.err("-Dprint-memory-usage requires -Dagent_classes=1", .{});
+        b.invalid_user_input = true;
+    }
+
+    const initial_classes = b.option(
+        usize,
+        "initial_agent_classes",
+        "Smallest classes to reserve in growing heaps (default: up to 3)",
+    ) orelse @min(3, agent_classes);
+
+    if (initial_classes == 0 or initial_classes > agent_classes) {
+        std.log.err("-Dinitial_agent_classes must be between 1 and -Dagent_classes", .{});
+        b.invalid_user_input = true;
+    }
+
+    options.addOption(usize, "initial_agent_classes", initial_classes);
+    options.addOption(usize, "agent_classes", agent_classes);
     options.addOption(usize, "max_ports", max_ports);
 }
 
-fn addHeapOptions(b: *std.Build, options: *std.Build.Step.Options) void {
-    const heap = b.option(HeapKind, "heap", "Fixed-size heap (default: objpool)") orelse
-        .objpool;
-    options.addOption(HeapKind, "heap", heap);
+fn addHeapOptions(
+    b: *std.Build,
+    options: *std.Build.Step.Options,
+    print_memory_usage: bool,
+) void {
+    const heap = b.option(
+        BaseHeapKind,
+        "heap",
+        "Single-threaded and shared heap (default: objpool)",
+    ) orelse .objpool;
+    options.addOption(BaseHeapKind, "heap", heap);
+
+    // TODO:(kogora) Support getUsage for growing heaps.
+    if (print_memory_usage and heap == .growing) {
+        std.log.err("-Dprint-memory-usage requires -Dheap=basic or objpool", .{});
+        b.invalid_user_input = true;
+    }
 
     const multi_heap = b.option(
         MultiHeapKind,
@@ -257,8 +308,8 @@ pub fn build(b: *std.Build) void {
     const options = b.addOptions();
     options.addOption(DebugPrintConfig, "debug_printing", debug_printing);
 
-    addAgentOptions(b, options);
-    addHeapOptions(b, options);
+    addAgentOptions(b, options, debug_printing.print_memory_usage);
+    addHeapOptions(b, options, debug_printing.print_memory_usage);
     addMultithreadingOptions(b, options, optimize);
 
     const mod_options = options.createModule();

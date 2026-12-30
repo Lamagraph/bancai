@@ -1,6 +1,7 @@
 const std = @import("std");
 
 pub const MemorySource = @import("memory/memory_source.zig");
+
 pub const BasicHeap = @import("memory/basic.zig").BasicHeap;
 pub const ObjPool = @import("memory/objpool.zig").ObjPool;
 
@@ -14,14 +15,12 @@ const WorkStealing = @import("memory/work_stealing.zig");
 pub const WorkStealingHeap = WorkStealing.WorkStealingHeap;
 pub const WorkStealingOptions = WorkStealing.Options;
 
-pub const HeapKind = enum { basic, objpool };
-
 pub const Config = struct {
-    /// Initial entries in each heap. Fixed heaps keep this capacity.
+    /// Reserve this many agents and as many names.
     initial_heap_entries: usize,
-    /// Combined byte limit for the entry arrays of both heaps.
+    /// Combined byte limit for the entry arrays of all classes and names.
     max_heap_size: ?usize = null,
-    /// Work-stealing growth step. Defaults to the initial entry count.
+    /// Growth step. Defaults to the initial entry count.
     blocks_per_region: ?usize = null,
 };
 

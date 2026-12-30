@@ -12,6 +12,7 @@ const Profiler = @import("profiler");
 const Runtime = @import("shared_runtime");
 const Types = Runtime.Types;
 const Memory = Runtime.Memory;
+const Heaps = @import("heap_storage.zig");
 const EquationFetcher = Runtime.EquationFetcher;
 
 const Compilation = @import("compilation");
@@ -46,16 +47,18 @@ interactions: u64 = 0,
 registers: [number_of_registers]Value,
 condition_registers: [number_of_registers]Condition.Register.CondValue,
 
-/// Per-core state - the heap and fetcher a given Core exclusively works
-/// with, as opposed to CoreCommon which every Core shares.
+/// Borrows the heaps and equation fetcher for one core from GlobalCtx.
 pub const LocalCtx = struct {
     name_heap: Memory.Heap(Name),
-    agent_heap: Memory.Heap(Agent),
+    agent_heap: *const Heaps.AgentHeap,
     equation_fetcher: EquationFetcher,
-    profiled_heap: ?Profiler.ProfiledHeap = null,
 
-    pub inline fn allocOneAgent(self: LocalCtx) !*Agent {
-        return self.agent_heap.allocOne();
+    pub fn init(heaps: Heaps.HeapCtx, fetcher: EquationFetcher) LocalCtx {
+        return .{
+            .name_heap = heaps.name_heap,
+            .agent_heap = heaps.agent_heap,
+            .equation_fetcher = fetcher,
+        };
     }
 
     pub inline fn freeOneAgent(self: LocalCtx, elem: *Agent) void {
@@ -64,14 +67,6 @@ pub const LocalCtx = struct {
 
     pub inline fn freeAgentRef(self: LocalCtx, ref: AgentRef) void {
         if (!ref.isNum()) self.freeOneAgent(ref.asPtr());
-    }
-
-    pub inline fn allocOneName(self: LocalCtx) !*Name {
-        return self.name_heap.allocOne();
-    }
-
-    pub inline fn freeOneName(self: LocalCtx, elem: *Name) void {
-        self.name_heap.freeOne(elem);
     }
 
     pub inline fn fetchEquation(self: LocalCtx) ?Equation {
@@ -94,15 +89,13 @@ pub const LocalCtx = struct {
 };
 
 pub fn createEmptyName(c: *Core) !*Name {
-    const name = try c.local_ctx.allocOneName();
+    const name = try c.local_ctx.name_heap.allocOne();
     name.* = .empty;
     return name;
 }
 
 pub fn createAgent(c: *Core, id: Agent.Id) !*Agent {
-    const ag = try c.local_ctx.allocOneAgent();
-    ag.id = id;
-    return ag;
+    return c.local_ctx.agent_heap.allocOne(id, &c.runtime.agent_arities);
 }
 
 /// Core owns none of these by allocation - the runtime, the heaps and the

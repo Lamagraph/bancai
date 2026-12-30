@@ -15,7 +15,6 @@ const AgentRef = Types.AgentRef;
 const Value = Types.Value;
 const Name = Types.Name;
 const Special = Types.Special;
-const EquationUnnormalized = Types.EquationUnnormalized;
 
 pub const Core = @import("core.zig");
 const VmError = @import("core_types.zig").Error;
@@ -96,10 +95,8 @@ pub fn init(runtime: *Runtime, cfg: Config, profiler: *Profiler) !Self {
     var main_core: Core = undefined;
     var vmode: VMode = undefined;
 
-    var global_ctx = try GlobalCtx.init(runtime, cfg);
+    var global_ctx, const main_ctx = try GlobalCtx.init(runtime.gpa, cfg);
     errdefer global_ctx.deinit(runtime.gpa);
-
-    const main_ctx = try global_ctx.createVmLocalCtx();
 
     switch (mode) {
         .singleThread => {
@@ -253,11 +250,10 @@ inline fn ruleStmt(self: *Self, rule: AST.Rule) !void {
 inline fn prepareActivePair(self: *Self, ap: AST.ActivePair) !?Profiler.RootPair {
     const lhs = try self.objToValue(ap.lhs.val);
     const rhs = try self.objToValue(ap.rhs.val);
-    const eq = EquationUnnormalized{ .lhs = lhs, .rhs = rhs };
 
-    const normalized = Link.link(self.global_ctx.name_heap, eq.lhs, eq.rhs) orelse return null;
-
-    try self.global_ctx.pushNormalizedEquation(normalized);
+    const local = self.main_core.local_ctx;
+    const normalized = Link.link(local.name_heap, lhs, rhs) orelse return null;
+    try local.equation_fetcher.push(normalized);
 
     return .{
         .lhs = normalized.lhs.getId(),
@@ -335,7 +331,7 @@ fn printCoreStat(name: []const u8, interactions: u64, total: u64) void {
 
 fn finishReduction(self: *Self) void {
     const local = self.main_core.local_ctx;
-    self.profiler.endReduction(local.profiled_heap);
+    self.profiler.endReduction(local.agent_heap.profiledHeap());
 
     const usage: ?Profiler.HeapUsage = if (BuildConfig.debug_printing.print_memory_usage)
         .{

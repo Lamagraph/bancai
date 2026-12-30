@@ -13,11 +13,13 @@ const Memory = Runtime.Memory;
 const Types = Runtime.Types;
 
 const Agent = Types.Agent;
-const BasicAgentHeap = Memory.BasicHeap(Agent);
+const BasicAgentHeap = Memory.BasicHeap(Agent.WithPortCapacity(Types.max_ports));
 
 pub const ProfiledHeap = *const BasicAgentHeap;
 
-pub const profile_agent_counts = Config.heap == .basic and
+// TODO:(kogora) Support per-ID snapshots across multiple agent classes.
+pub const profile_agent_counts = Config.agent_classes == 1 and
+    Config.heap == .basic and
     Config.debug_printing.benchmark and
     Config.debug_printing.print_memory_usage;
 
@@ -105,7 +107,7 @@ pub const AgentSnapshot = struct {
         var items = heap.occupied();
 
         while (items.next()) |storage| {
-            const id = storage.id;
+            const id = storage.agent.id;
 
             if (id >= counts.len) return error.AgentIdTooLarge;
 

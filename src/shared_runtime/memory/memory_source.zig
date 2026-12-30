@@ -1,4 +1,4 @@
-//! Both heaps share one byte budget. Callers own their buffers until free.
+//! All heaps share one byte budget. Callers own their buffers until free.
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const testing = std.testing;
