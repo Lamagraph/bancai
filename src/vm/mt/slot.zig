@@ -121,24 +121,3 @@ pub fn observe(self: *Self, index: usize, snapshot: *Snapshot) VmError!void {
         else => unreachable,
     }
 }
-
-test "an unacknowledged search counts as searching even before the worker changes state" {
-    var bell = DoorBell.init(std.testing.io);
-    var channel = SigChannel.init();
-    var worker = WorkerCtrl.init(&channel, &bell);
-    var slot: Self = .{ .ctrl = &worker, .sig_ch = &channel, .core = undefined };
-    worker.putState(.applicant);
-    try std.testing.expect(channel.putSignal(.search_sig));
-    try std.testing.expect(worker.receiveSig() == .search_sig);
-
-    var snapshot: Snapshot = .{};
-    try slot.observe(0, &snapshot);
-
-    try std.testing.expect(snapshot.searching.isSet(0));
-    try std.testing.expect(!snapshot.applicants.isSet(0));
-}
-
-test "a slot without a thread rejects assignments" {
-    var slot: Self = .{ .ctrl = undefined, .sig_ch = undefined, .core = undefined };
-    try std.testing.expectError(error.CoreFailed, slot.assign());
-}

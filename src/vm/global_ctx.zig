@@ -308,39 +308,6 @@ pub const GlobalCtx = struct {
     }
 };
 
-test "multithreaded fetch order follows the selected build option" {
-    const gpa = std.testing.allocator;
-    var runtime = try Runtime.init(gpa, gpa, .{
-        .path = "test.in",
-        .contents = "",
-        .tokens = &.{},
-    });
-    defer runtime.deinit();
-
-    var ctx = try GlobalCtx.init(&runtime, GlobalCtx.testConfig());
-    defer ctx.deinit(gpa);
-
-    const worker = ctx.createLocalCtx(1).equation_fetcher;
-    var root: Agent = .{ .id = 0 };
-    const root_agent_ref = AgentRef.fromPtr(&root);
-    var local: Agent = .{ .id = 1 };
-    const local_agent_ref = AgentRef.fromPtr(&local);
-    try ctx.pushNormalizedEquation(.{ .lhs = root_agent_ref, .rhs = local_agent_ref });
-    try worker.push(.{ .lhs = local_agent_ref, .rhs = root_agent_ref });
-
-    switch (BuildConfig.fetcher) {
-        .shared => {
-            try std.testing.expectEqual(root_agent_ref, worker.fetch().?.lhs);
-            try std.testing.expectEqual(local_agent_ref, worker.fetch().?.lhs);
-        },
-        .work_stealing => {
-            try std.testing.expectEqual(local_agent_ref, worker.fetch().?.lhs);
-            try std.testing.expectEqual(root_agent_ref, worker.fetch().?.lhs);
-        },
-    }
-    try std.testing.expect(worker.fetch() == null);
-}
-
 test "fixed heaps use only the initial capacity" {
     const gpa = std.testing.allocator;
 

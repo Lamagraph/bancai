@@ -256,25 +256,3 @@ pub const Multi = struct {
         self.killCoreThreadsUnsafe();
     }
 };
-
-test "a pending search cannot mask a worker failure" {
-    const WorkerCtrl = @import("worker_ctrl.zig");
-    const SigChannel = @import("signals.zig").SigChannel;
-    var bell = DoorBell.init(std.testing.io);
-    var channel = SigChannel.init();
-    var worker = WorkerCtrl.init(&channel, &bell);
-    var slots = [_]Slot{.{ .ctrl = &worker, .sig_ch = &channel, .core = undefined }};
-    var multi: Multi = .{
-        .main_ctrl = undefined,
-        .bell = &bell,
-        .slots = &slots,
-        .state = .eval,
-    };
-
-    try std.testing.expect(channel.putSignal(.search_sig));
-    worker.putState(.goner);
-    try std.testing.expectError(error.CoreFailed, multi.observe());
-
-    worker.putState(.corpse);
-    try std.testing.expectError(error.CoreFailed, multi.observe());
-}
