@@ -5,7 +5,6 @@ const AST = @import("ast");
 const SharedRuntime = @import("shared_runtime");
 const VM = @import("vm");
 const Profiler = @import("profiler");
-const BuildConfig = @import("config");
 
 const clap = @import("clap");
 
@@ -19,16 +18,18 @@ const export_results = if (Profiler.any_analysis)
 else
     "";
 
-const help =
+const default_heap_entries: usize = 2048;
+
+const help = std.fmt.comptimePrint(
     \\-h, --help                          Display this help and exit.
     \\-t, --threads <usize>               Threads (default 1, profiling requires 1).
-    \\-m, --initial-heap-entries <usize>  Entries per heap (2048 growing, 1024 fixed).
+    \\-m, --initial-heap-entries <usize>  Reserve N agents and N names (default {d}).
     \\    --max-heap-size <bytes>         Shared limit (K=KiB, M=MiB, default unlimited).
     \\    --blocks-per-region <usize>     Max blocks per new region (default -m entries).
     \\-f, --filepath <str>                File to interpret.
     \\-w, --warmup                        Warmup (currently unsupported).
     \\
-++ export_results ++ interaction_profiler ++ "\n";
+, .{default_heap_entries}) ++ export_results ++ interaction_profiler ++ "\n";
 const params = clap.parseParamsComptime(help);
 const parsers = .{
     .str = clap.parsers.default.str,
@@ -145,18 +146,14 @@ pub fn main(init: std.process.Init) !void {
     var runtime = try SharedRuntime.init(gpa, std.heap.page_allocator, main_file);
     defer runtime.deinit();
 
-    const cores = res.args.threads orelse DEFAULT_CORES_NUM;
-    const growing = cores > 1 and BuildConfig.multi_heap == .work_stealing;
-    const default_entries: usize = if (growing) 2048 else 1024;
-    const initial_entries = res.args.@"initial-heap-entries" orelse
-        default_entries;
     const vm_cfg: VM.Config = .{
         .memory = .{
-            .initial_heap_entries = initial_entries,
+            .initial_heap_entries = res.args.@"initial-heap-entries" orelse
+                default_heap_entries,
             .max_heap_size = res.args.@"max-heap-size",
             .blocks_per_region = res.args.@"blocks-per-region",
         },
-        .cores_num = cores,
+        .cores_num = res.args.threads orelse DEFAULT_CORES_NUM,
         .warmup = res.args.warmup != 0,
     };
 
