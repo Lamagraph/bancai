@@ -537,7 +537,7 @@ test "keywords" {
     try testTokenize("hello const return ifce free", &.{ .identifier, .keyword_const, .identifier, .identifier, .keyword_free });
 }
 
-test "dollar_sign" {
+test "hint_number" {
     try testTokenize("$ $abc $\nabc", &.{ .hint_number, .hint_number, .identifier, .hint_number, .identifier });
 }
 

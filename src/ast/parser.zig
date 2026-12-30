@@ -949,7 +949,7 @@ test "rule with conditionals" {
     }
 }
 
-test "Correct using dollar sign in rule on the right" {
+test "Correct using hint_number in rule on the right" {
     var dalloc = std.heap.DebugAllocator(.{}).init;
     defer dalloc.deinitWithoutLeakChecks();
     var arena = std.heap.ArenaAllocator.init(dalloc.allocator());
@@ -979,7 +979,7 @@ test "Correct using dollar sign in rule on the right" {
     }
 }
 
-test "Correct using dollar sign in rule on the left" {
+test "Correct using hint_number in rule on the left" {
     var dalloc = std.heap.DebugAllocator(.{}).init;
     defer dalloc.deinitWithoutLeakChecks();
     var arena = std.heap.ArenaAllocator.init(dalloc.allocator());
