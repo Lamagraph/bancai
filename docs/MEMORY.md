@@ -1,7 +1,20 @@
 # Memory management
 
-Bancai uses separate heaps for agents and names. Single-threaded runs use
-local heaps. Parallel runs use work-stealing heaps by default or shared heaps.
+An agent's **arity** is the number of auxiliary ports it uses. Its
+**port capacity** is the number of ports its heap entry can hold.
+For example, a `Tuple3` in an entry with room for four ports uses three.
+
+The compiler derives the heap capacities from `-Dagent_classes` and
+`-Dmax_ports` by dividing the port range evenly and rounding up.
+The defaults of five classes and ten ports give 2, 4, 6, 8 and 10.
+Three classes with ten ports give 4, 7 and 10. Allocation starts with
+the smallest capacity that fits the agent's arity.
+
+`-Dmax_ports` ranges from 10 (required by `Tuple10`) to 255.
+`-Dagent_classes` ranges from 1 to 15 and cannot exceed `-Dmax_ports`.
+With multiple classes, the agent header records the actual port capacity
+so the entry returns to the heap that supplied it. With one class every
+entry holds `max_ports` ports and the capacity takes no space in the header.
 
 ## 1. Entries and blocks
 
@@ -13,12 +26,26 @@ A **region** owns a contiguous array of entries. It supplies the entries
 for one block at a time. As cores free entries, a cache can combine entries
 from different regions into a single block.
 
-The VM keeps both heaps and one **MemorySource** together at a stable
+The VM keeps all heaps and one **MemorySource** together at a stable
 address. Each `GlobalPool` keeps a pointer to the source for later growth.
-The VM destroys the source after both heaps have released their entry arrays.
+The VM destroys the source after all heaps have released their entry arrays.
 
-`-m N` (`--initial-heap-entries N`) reserves space for `N` agents and
-`N` names at startup. The two entry types can differ in size.
+`-m N` (`--initial-heap-entries N`) reserves `N` agents and `N` names.
+`N` defaults to 2048 for every heap type and thread count.
+
+`BasicHeap` and `ObjPool` split the agent reserve evenly among the
+classes, giving any extra entries to the largest classes first. If a
+class is full, an agent can use a free entry in a larger class.
+
+`GrowingHeap` and `WorkStealingHeap` divide `N` entries among the first
+`-Dinitial_agent_classes` classes (default 3, capped by `-Dagent_classes`).
+Integer weights approximate the inverse of each class's port capacity.
+Each share rounds down, and the smallest class gets all remaining entries.
+With the defaults, `-m 1000` reserves 547, 272, 181, 0 and 0 entries.
+
+All classes can grow within the shared budget. Each agent can use only
+its own class. When that class cannot grow or reuse an entry, allocation
+fails with `OutOfMemory` even if other classes have free entries.
 
 The VM passes `--max-heap-size` to the source as a shared byte limit.
 For example, `64M`, `65536K` and `67108864` all set a limit of 64 MiB.
@@ -28,11 +55,10 @@ only empty buffers. The budget counts the full entry arrays, including free
 entries. Metadata, equation queues and allocator overhead are outside the
 limit.
 
-Fixed heaps (`BasicHeap` and `ObjPool`) allocate their entire capacity at
-startup through a `std.mem.Allocator`. Single-threaded heaps use
-`source.allocator()` and shared heaps use `source.threadSafeAllocator()`.
-Work-stealing pools call `alloc`, `allocAtMost` and `free` on the source
-directly. All three paths share the same byte budget.
+`BasicHeap` and `ObjPool` allocate their entire capacity at startup through
+`source.allocator()` or `source.threadSafeAllocator()` in shared mode.
+Growing heaps allocate and free regions directly through the same source.
+All heaps share the same byte budget.
 
 ## 2. Work-stealing heap
 
@@ -101,7 +127,7 @@ the core looks for a block in the following order.
 
 Stolen blocks go directly into the requesting core's private cache.
 If the pool runs out of memory and stealing is enabled, the core checks
-all peers before reporting failure.
+all peers in the same class before reporting failure.
 
 ### 2.2. Deallocation
 
@@ -111,10 +137,10 @@ fills up, the oldest full block moves to the local stealable cache.
 ### 2.3. Global pool
 
 For a nonzero initial capacity, the pool creates one region of exactly that
-size with `alloc(Entry, count)`. Before workers start, the heap checks that
-all private caches fit. It fills them with `reserveInitialBlock(count)`,
-which takes entries only from the initial region and requires no lock.
-A pool with zero initial capacity starts empty.
+size with `alloc(Entry, count)`. The name heap and each agent class prefill
+private caches only when their own reserve covers every worker. Smaller
+reserves stay in the global pool. A heap with no reserve allocates its first
+region on demand.
 
 During execution, `allocBlock()` reserves entries from the last `Region`
 in the list. Each reservation advances the region's offset. A short tail
@@ -130,10 +156,16 @@ an agent may still fit a name.
 
 Each region keeps its original slice and frees it at heap destruction.
 `freeOne()` makes space available for reuse within the same heap.
+Growing an agent class can leave too little budget for names or other classes.
 
 ## 3. Synchronization
 
-Only the owning core accesses its `PrivateCache`, so it needs no lock.
+With `-Dheap=growing`, the single-threaded VM uses `allocAtMostUnlocked`
+and takes no pool or source lock. In shared mode, `LockedHeap` serializes
+access to each pool. Growth still takes the source lock because other
+heaps can grow concurrently.
+
+In work-stealing mode, only the owning core accesses its `PrivateCache`.
 Each `StealableCache` has its own mutex. The owner uses `pushBlock()` and
 `popBlock()`. Peers use `tryStealBlock()` to skip a busy cache or
 `stealBlock()` to wait for the lock. The `GlobalPool` has a separate mutex.
@@ -141,7 +173,7 @@ Each `StealableCache` has its own mutex. The owner uses `pushBlock()` and
 While workers run, each pool can hand out blocks from its existing region
 using only its own mutex. During growth, `allocAtMost` holds the source
 mutex while choosing the entry count, allocating the buffer and charging
-the budget. This keeps both pools within the same limit.
+the budget. This keeps all pools within the same limit.
 
 `threadSafeAllocator()` holds the same source mutex during allocation and
 free. The plain `allocator()` and direct `alloc` and `free` calls skip

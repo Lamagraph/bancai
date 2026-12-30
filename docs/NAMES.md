@@ -9,10 +9,8 @@ value, the second end takes it.
 An agent has one principal port and `arity` aux ports. When two principal ports meet,
 the agents form an active pair and a rule rewrites them.
 
-```zig
-Agent = { id, ports: [10]?Value }        // aux ports only
-Value = name: *Name | agent: *Agent | special
-```
+The agent ID determines the arity. The [heap layout](MEMORY.md) determines
+how many ports the entry can hold.
 
 There is no field for the principal port; its connection is implied by whoever holds the pointer to the agent.
 A port that holds `.agent = A` is wired to A's principal port; a name whose box holds A has A's principal port
@@ -42,7 +40,7 @@ the same `*Name`:
 
 ```
       end 1                            end 2
-  (Add.ports[0])                  (top-level "r")
+  (Add.port(0))                   (top-level "r")
         |                                |
         +--------->  +--------+  <-------+
                      | Name r |
