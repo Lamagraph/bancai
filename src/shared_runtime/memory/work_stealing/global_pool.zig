@@ -1,7 +1,7 @@
 const std = @import("std");
 const testing = std.testing;
 
-const Memory = @import("../memory.zig");
+const Memory = @import("../../memory.zig");
 const Config = Memory.Config;
 const MemorySource = Memory.MemorySource;
 
@@ -12,7 +12,7 @@ pub fn GlobalPool(comptime T: type, comptime block_size: usize) type {
 
     return struct {
         const Self = @This();
-        const Entry = @import("entry.zig").Entry(T);
+        const Entry = @import("../entry.zig").Entry(T);
         const Block = @import("block.zig").Block(T);
 
         const Region = struct {

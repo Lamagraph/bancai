@@ -25,17 +25,17 @@ pub fn WorkStealingHeap(comptime T: type, comptime options: Options) type {
 
     const Heap = Memory.Heap(T);
     const Entry = @import("entry.zig").Entry(T);
-    const Block = @import("block.zig").Block(T);
+    const Block = @import("work_stealing/block.zig").Block(T);
 
-    const PrivateCache = @import("private_cache.zig").PrivateCache(
+    const PrivateCache = @import("work_stealing/private_cache.zig").PrivateCache(
         T,
         block_size,
         private_capacity,
     );
 
-    const GlobalPool = @import("global_pool.zig").GlobalPool(T, block_size);
+    const GlobalPool = @import("work_stealing/global_pool.zig").GlobalPool(T, block_size);
 
-    const StealableCache = @import("stealable_cache.zig").StealableCache(
+    const StealableCache = @import("work_stealing/stealable_cache.zig").StealableCache(
         T,
         block_size,
         options.stealable_capacity,
@@ -433,4 +433,10 @@ test "WorkStealingHeap: a busy peer consumes the only limited attempt" {
 
     const fresh = try local.allocOne();
     try testing.expect(fresh != a and fresh != b);
+}
+
+test {
+    _ = @import("work_stealing/private_cache.zig");
+    _ = @import("work_stealing/global_pool.zig");
+    _ = @import("work_stealing/stealable_cache.zig");
 }

@@ -139,7 +139,4 @@ test "SharedHeap: the VM and all workers use the same heap" {
 
 test {
     _ = .{ MemorySource, BasicHeap, LockedHeap, ObjPool, WorkStealingHeap };
-    _ = @import("memory/private_cache.zig");
-    _ = @import("memory/global_pool.zig");
-    _ = @import("memory/stealable_cache.zig");
 }
