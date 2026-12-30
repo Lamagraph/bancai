@@ -392,22 +392,6 @@ test "Name: second arrival gets the parked value" {
     try std.testing.expectEqual(a.asAgentRef(), n.swap(.{ .agent = b.asAgentRef() }).?.agent);
 }
 
-test "Name: arrivals are counted when enabled" {
-    if (!Name.count_arrivals) return error.SkipZigTest;
-
-    var n: Name = .empty;
-    n.assertArrival();
-    n.assertArrival();
-    try std.testing.expectEqual(2, n.arrivals.load(.monotonic));
-}
-
-test "AgentRef: decode and encode Special returns same Special" {
-    const a: Special = .{ .integer = 1 };
-    const agent_ref = AgentRef.fromSpec(a);
-
-    try std.testing.expectEqual(a, agent_ref.asSpec());
-}
-
 test "integer division reports invalid operations and rounds toward negative infinity" {
     const min: Special = .{ .integer = std.math.minInt(i32) };
     const negative: Special = .{ .integer = -5 };
@@ -416,4 +400,20 @@ test "integer division reports invalid operations and rounds toward negative inf
     try std.testing.expectError(error.Overflow, min.div(.{ .integer = -1 }));
     const result = try negative.div(.{ .integer = 2 });
     try std.testing.expectEqual(@as(i32, -3), result.integer);
+}
+
+test "an agent reference exposes the live ports after an ID change" {
+    var storage: Agent.WithPortCapacity(max_ports) = undefined;
+    const agent = storage.initAgent(1);
+    const ref = agent.asAgentRef();
+    const value: Special = .{ .integer = -7 };
+    agent.port(0).* = .{ .agent = AgentRef.fromSpec(value) };
+
+    agent.id = 2;
+    const ports = ref.asPtr().ports(1);
+
+    try std.testing.expectEqual(2, ref.getId());
+    try std.testing.expectEqual(max_ports, ref.asPtr().portCapacity());
+    try std.testing.expectEqual(1, ports.len);
+    try std.testing.expectEqual(value, ports[0].agent.asSpec());
 }

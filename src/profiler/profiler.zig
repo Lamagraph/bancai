@@ -413,3 +413,26 @@ test {
         Printing,
     };
 }
+
+test "agent counts skip freed entries and group live IDs in ascending order" {
+    const gpa = std.testing.allocator;
+    var pool = try BasicAgentHeap.init(gpa, 4);
+    defer pool.deinit(gpa);
+    const heap = pool.heap();
+
+    _ = (try heap.allocOne()).initAgent(agent_id_limit - 1);
+    const removed = try heap.allocOne();
+    _ = removed.initAgent(1);
+    _ = (try heap.allocOne()).initAgent(0);
+    _ = (try heap.allocOne()).initAgent(agent_id_limit - 1);
+    heap.freeOne(removed);
+
+    const snapshot = try AgentSnapshot.capture(gpa, 1, &pool);
+    defer gpa.free(snapshot.agent_counts);
+
+    try std.testing.expectEqual(3, snapshot.total_agents);
+    try std.testing.expectEqualSlices(AgentCount, &.{
+        .{ .id = 0, .count = 1 },
+        .{ .id = agent_id_limit - 1, .count = 2 },
+    }, snapshot.agent_counts);
+}

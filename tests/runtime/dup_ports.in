@@ -1,0 +1,17 @@
+// Each copy must have its own inner wire and a connection to the late input.
+Open(result) >< Box(input, output, value) =>
+    input ~ value,
+    result ~ output;
+
+Dup4(a, b, c, d) ~ Box(wire, wire, late);
+late ~ Wide(1, 2, 3, 4, 5, 6, 7);
+
+Open(r1) ~ a;
+Open(r2) ~ b;
+Open(r3) ~ c;
+Open(r4) ~ d;
+
+r1;
+r2;
+r3;
+r4;

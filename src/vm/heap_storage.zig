@@ -136,3 +136,122 @@ fn Heaps(comptime Adapter: type, comptime agent_config: AgentHeaps.PoolConfig) t
         }
     };
 }
+
+const Types = Runtime.Types;
+const Agent = Types.Agent;
+const capacities = AgentHeaps.capacities;
+const Builtin = @import("builtin.zig");
+const testing = std.testing;
+
+const smallest_id = Builtin.BuiltinNameMap.get("Tuple1").?;
+const largest_id = Builtin.user_agent_id_start;
+
+test "each arity uses the smallest capacity that fits" {
+    const gpa = testing.allocator;
+    var arities = try Runtime.ArityMap.init(gpa);
+    defer arities.deinit();
+
+    const heaps = try WorkStealingHeaps.create(gpa, 1, .{
+        .initial_heap_entries = 1,
+    });
+    defer heaps.destroy(gpa);
+    const agents = heaps.mainHeapCtx().agent_heap;
+
+    var first: usize = 0;
+
+    for (capacities) |capacity| {
+        for (first..capacity + 1) |arity| {
+            const id: Agent.Id = @intCast(Builtin.user_agent_id_start + arity);
+            _ = try arities.get(id, arity);
+            const agent = try agents.allocOne(id, &arities);
+            defer agents.freeOne(agent);
+
+            try testing.expectEqual(capacity, agent.portCapacity());
+        }
+
+        first = capacity + 1;
+    }
+
+    try testing.expectEqual(Types.max_ports + 1, first);
+}
+
+test "one reserved agent and name must fit the shared byte budget" {
+    const gpa = testing.allocator;
+    const Heap = Adapters.WorkStealing.ConcreteHeap;
+    const Small = Agent.WithPortCapacity(capacities[0]);
+    const required = Heap(Small).entry_size + Heap(Name).entry_size;
+    var config = Memory.Config{
+        .initial_heap_entries = 1,
+        .max_heap_size = required - 1,
+    };
+
+    try testing.expectError(
+        error.OutOfMemory,
+        WorkStealingHeaps.create(gpa, 2, config),
+    );
+
+    config.max_heap_size = required;
+    const heaps = try WorkStealingHeaps.create(gpa, 2, config);
+    defer heaps.destroy(gpa);
+
+    const names = heaps.workerHeapCtx(1).name_heap;
+    const name = try names.allocOne();
+    defer names.freeOne(name);
+    try testing.expectError(error.OutOfMemory, names.allocOne());
+}
+
+test "a fixed heap returns a borrowed entry to its larger class" {
+    if (BuildConfig.heap == .growing or capacities.len == 1) return error.SkipZigTest;
+
+    const gpa = testing.allocator;
+    var arities = try Runtime.ArityMap.init(gpa);
+    defer arities.deinit();
+    _ = try arities.get(largest_id, Types.max_ports);
+
+    const storage = try HeapStorage.init(gpa, .{
+        .cores_num = 1,
+        .memory = .{ .initial_heap_entries = 1 },
+    });
+    defer storage.deinit(gpa);
+    const agents = storage.mainHeapCtx().agent_heap;
+
+    const small = try agents.allocOne(smallest_id, &arities);
+    try testing.expectError(error.OutOfMemory, agents.allocOne(smallest_id, &arities));
+    agents.freeOne(small);
+
+    const large = try agents.allocOne(largest_id, &arities);
+    defer agents.freeOne(large);
+}
+
+test "a freed agent stays in its own class and shares the budget with names" {
+    if (capacities.len == 1) return error.SkipZigTest;
+
+    const gpa = testing.allocator;
+    var arities = try Runtime.ArityMap.init(gpa);
+    defer arities.deinit();
+    _ = try arities.get(largest_id, Types.max_ports);
+
+    const Heap = Adapters.WorkStealing.ConcreteHeap;
+    const Large = Agent.WithPortCapacity(Types.max_ports);
+    const heaps = try WorkStealingHeaps.create(gpa, 2, .{
+        .initial_heap_entries = 0,
+        .blocks_per_region = 1,
+        .max_heap_size = Heap(Large).entry_size + Heap(Name).entry_size,
+    });
+    defer heaps.destroy(gpa);
+    const owner = heaps.workerHeapCtx(0);
+    const peer = heaps.workerHeapCtx(1);
+    const large = try owner.agent_heap.allocOne(largest_id, &arities);
+    peer.agent_heap.freeOne(large);
+
+    const name = try peer.name_heap.allocOne();
+    defer peer.name_heap.freeOne(name);
+    try testing.expectError(error.OutOfMemory, peer.name_heap.allocOne());
+    try testing.expectError(
+        error.OutOfMemory,
+        peer.agent_heap.allocOne(smallest_id, &arities),
+    );
+
+    const reused = try peer.agent_heap.allocOne(largest_id, &arities);
+    defer peer.agent_heap.freeOne(reused);
+}
