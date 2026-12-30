@@ -32,7 +32,7 @@ pub const Token = struct {
 
         numeric_literal,
 
-        dlr,
+        hint_number,
 
         lparen,
         rparen,
@@ -73,7 +73,7 @@ pub const Token = struct {
                 .keyword_const => "const",
                 .keyword_use => "use",
                 .keyword_otherwise => "otherwise",
-                .dlr => "$",
+                .hint_number => "$",
                 .lparen => "(",
                 .rparen => ")",
                 .fatrightarrow => "=>",
@@ -229,7 +229,7 @@ pub const Tokenizer = struct {
                 },
                 '$' => {
                     self.advance();
-                    result.tag = .dlr;
+                    result.tag = .hint_number;
                 },
                 '(' => {
                     self.advance();
@@ -538,7 +538,7 @@ test "keywords" {
 }
 
 test "dollar_sign" {
-    try testTokenize("$ $abc $\nabc", &.{ .dlr, .dlr, .identifier, .dlr, .identifier });
+    try testTokenize("$ $abc $\nabc", &.{ .hint_number, .hint_number, .identifier, .hint_number, .identifier });
 }
 
 test "different assignments" {

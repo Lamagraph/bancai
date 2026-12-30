@@ -253,7 +253,7 @@ fn parseObjList(self: *Parser) error{ NoSpaceLeft, OutOfMemory, ErrorDuringParsi
 
     while (self.peek().tag != .rparen) {
         switch (self.peek().tag) {
-            .identifier, .lparen, .numeric_literal, .dlr => {
+            .identifier, .lparen, .numeric_literal, .hint_number => {
                 const obj = try self.parseObject();
                 try list.append(self.intermediate_list_allocator, obj);
                 if (self.peek().tag == .comma) {
@@ -356,7 +356,7 @@ fn parseObject(self: *Parser) !Node(Object) {
                 ret.val.name = tentry.content.?;
                 _ = self.advance();
             },
-            .dlr => {
+            .hint_number => {
                 _ = self.advance();
                 const next = self.peek();
                 if (next.tag == .identifier) {
@@ -625,7 +625,7 @@ pub fn parseStmt(self: *Parser) !?Node(Statement) {
             const names = try self.parseNameList();
             ret.val = .{ .free_stmt = names };
         },
-        .identifier, .numeric_literal, .lparen, .dlr => {
+        .identifier, .numeric_literal, .lparen, .hint_number => {
             const lhs = try self.parseObject();
             const connection = self.peek();
             switch (connection.tag) {
@@ -636,11 +636,11 @@ pub fn parseStmt(self: *Parser) !?Node(Statement) {
                 .tilde => {
                     _ = self.advance();
                     const next = self.peek();
-                    if (tentry.tag == .dlr) {
+                    if (tentry.tag == .hint_number) {
                         self.err = .unexpected_token(.identifier, &tentry);
                         return Error.ErrorDuringParsing;
                     }
-                    if (next.tag == .dlr) {
+                    if (next.tag == .hint_number) {
                         self.err = .unexpected_token(.identifier, &next);
                         return Error.ErrorDuringParsing;
                     }
@@ -648,7 +648,7 @@ pub fn parseStmt(self: *Parser) !?Node(Statement) {
                     ret.val = .{ .active_pair = .{ .lhs = lhs, .rhs = rhs } };
                 },
                 .semicolon => {
-                    if (tentry.tag == .dlr) {
+                    if (tentry.tag == .hint_number) {
                         self.err = .unexpected_token(.identifier, &tentry);
                         return Error.ErrorDuringParsing;
                     }

@@ -452,9 +452,9 @@ pub fn compileRule(runtime: *Runtime, rule: AST.Rule, diag: *Diagnostic) !Compil
 
     if (rule.lhs.val.is_num_name_obj or rule.rhs.val.is_num_name_obj) {
         // Num rule
-        if (rule.lhs.val.portlist) |_| {
+        if (rule.lhs.val.portlist != null) {
             return try compileNumRule(runtime, rule.lhs, rule.rhs, rule.rule_exprs, diag);
-        } else if (rule.rhs.val.portlist) |_| {
+        } else if (rule.rhs.val.portlist != null) {
             return try compileNumRule(runtime, rule.rhs, rule.lhs, rule.rule_exprs, diag);
         } else {
             unreachable;
