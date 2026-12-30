@@ -7,7 +7,6 @@ const std = @import("std");
 pub const Builtin = @import("builtin.zig");
 pub const Interaction = @import("interactions.zig");
 pub const Importer = @import("importer.zig");
-const max_empty_scans = @import("config").max_empty_scans;
 const Profiler = @import("profiler");
 
 const Runtime = @import("shared_runtime");
@@ -19,14 +18,7 @@ const Compilation = @import("compilation");
 const Instruction = Compilation.Instruction;
 const Condition = Compilation.Condition;
 
-const MainCtrl = @import("mt/main_ctrl.zig");
-const WorkerCtrl = @import("mt/worker_ctrl.zig");
 const Link = @import("link.zig");
-
-const CoreMode = @import("core_types.zig").CoreMode;
-const CoreId = @import("core_types.zig").CoreId;
-const CoreRc = @import("core_types.zig").CoreRc;
-const CoreRole = @import("core_types.zig").CoreRole;
 
 const Agent = Types.Agent;
 const AgentRef = Types.AgentRef;
@@ -38,12 +30,7 @@ const EquationUnnormalized = Types.EquationUnnormalized;
 const Core = @This();
 const Self = Core;
 
-const log = std.log.scoped(.core);
-
 const number_of_registers = Instruction.register_count;
-
-id: CoreId,
-mode: CoreMode,
 
 // Execution only ever reads Runtime (rule/arity/id lookups) - everything
 // that mutates it (rule registration, imports, associated_names) lives in
@@ -53,21 +40,11 @@ runtime: *const Runtime,
 /// Null in multithread mode: profiling is supported only single-threaded.
 profiler: ?*Profiler,
 
-core_ctrl: ?CoreCtrl,
 local_ctx: LocalCtx,
 interactions: u64 = 0,
 
 registers: [number_of_registers]Value,
 condition_registers: [number_of_registers]Condition.Register.CondValue,
-
-pub const CoreCtrl = union(CoreRole) {
-    main: *MainCtrl,
-    worker: *WorkerCtrl,
-};
-
-inline fn workerCtrl(self: *Self) *WorkerCtrl {
-    return self.core_ctrl.?.worker;
-}
 
 /// Per-core state - the heap and fetcher a given Core exclusively works
 /// with, as opposed to CoreCommon which every Core shares.
@@ -132,18 +109,12 @@ pub fn createAgent(c: *Core, id: Agent.Id) !*Agent {
 /// lets it hand out per-thread heaps in the multithreaded setup. Core just
 /// holds onto what it's given.
 pub fn init(
-    core_id: CoreId,
-    mode: CoreMode,
     runtime: *const Runtime,
-    core_ctrl: ?CoreCtrl,
     local_ctx: LocalCtx,
     profiler: ?*Profiler,
 ) Self {
     return .{
-        .id = core_id,
-        .mode = mode,
         .runtime = runtime,
-        .core_ctrl = core_ctrl,
         .local_ctx = local_ctx,
         .profiler = profiler,
 
@@ -223,84 +194,8 @@ pub fn execInstructions(
     }
 }
 
-inline fn evalUntilDone(c: *Core) !void {
+pub fn eval(c: *Core) !void {
     while (c.local_ctx.fetchEquation()) |eq| {
         try Interaction.evalEquation(c, eq);
     }
-}
-
-inline fn evalAsWorker(c: *Core) !void {
-    const ctrl = c.workerCtrl();
-
-    { // Init work (newborn -> applicant)
-        const new_state = ctrl.getStatePriv().applicantState();
-        ctrl.putState(new_state);
-    }
-    defer { // Deinit work (goner -> corpse)
-        const new_state = ctrl.getStatePriv().corpseState();
-        ctrl.putState(new_state);
-    }
-
-    var empty_scans: usize = 0;
-
-    live: while (true) {
-        var cur_state = ctrl.getStatePriv();
-
-        if (cur_state != .goner) {
-            if (ctrl.receiveSig()) |sig| {
-                cur_state = cur_state.sigNextState(sig) orelse cur_state;
-
-                if (cur_state == .searching) empty_scans = 0;
-
-                // Must precede ackSig: the VM relies on it.
-                ctrl.putState(cur_state);
-                ctrl.ackSig();
-            }
-        }
-
-        switch (cur_state) {
-            .searching, .busy => {
-                const eq = c.local_ctx.fetchEquation() orelse {
-                    empty_scans += 1;
-
-                    if (empty_scans >= max_empty_scans) {
-                        ctrl.putState(cur_state.applicantState());
-                    }
-
-                    continue :live;
-                };
-                empty_scans = 0;
-
-                if (cur_state == .searching) {
-                    cur_state = cur_state.busyState();
-                    ctrl.putState(cur_state);
-                }
-
-                Interaction.evalEquation(c, eq) catch |err| {
-                    // The test runner treats even expected error logs as failures.
-                    const report = if (@import("builtin").is_test) log.warn else log.err;
-                    report("core-{}: {s}", .{ c.id.worker, @errorName(err) });
-                    ctrl.putState(cur_state.gonerState());
-                };
-            },
-            .applicant => {
-                std.atomic.spinLoopHint();
-            },
-            .goner => {
-                log.debug("core-{} is a goner", .{c.id.worker});
-                break :live;
-            },
-            .corpse, .newborn => unreachable,
-        }
-    }
-}
-
-pub fn eval(c: *Core) !void {
-    return switch (c.mode) {
-        .singleThread => try evalUntilDone(c),
-        .multiThread => switch (c.id) {
-            .main => try evalUntilDone(c),
-            .worker => try evalAsWorker(c),
-        },
-    };
 }

@@ -18,15 +18,10 @@ const Special = Types.Special;
 const EquationUnnormalized = Types.EquationUnnormalized;
 
 pub const Core = @import("core.zig");
-const CoreMode = @import("core_types.zig").CoreMode;
-const CoreId = @import("core_types.zig").CoreId;
-const CoreRc = @import("core_types.zig").CoreRc;
-const CoreRole = @import("core_types.zig").CoreRole;
 const VmError = @import("core_types.zig").Error;
 
 pub const Config = @import("config.zig").Config;
 
-pub const MainCtrl = @import("mt/main_ctrl.zig");
 pub const WorkerCtrl = @import("mt/worker_ctrl.zig");
 pub const WorkerState = @import("mt/worker_ctrl.zig").State;
 
@@ -77,19 +72,6 @@ const VMode = union(enum) {
             runtime.io,
         ) };
     }
-
-    fn deinit(
-        self: *VMode,
-        gpa: std.mem.Allocator,
-        global_ctx: GlobalCtx,
-    ) void {
-        switch (self.*) {
-            .s => {},
-            .m => |*m| {
-                m.deinit(global_ctx, gpa);
-            },
-        }
-    }
 };
 
 pub fn deinit(self: *Self) void {
@@ -98,7 +80,7 @@ pub fn deinit(self: *Self) void {
         .m => |*m| {
             std.debug.assert(!m.hasCoreThreads());
 
-            m.deinit(self.global_ctx, self.runtime.gpa);
+            m.deinit(self.runtime.gpa);
         },
     }
 
@@ -116,17 +98,12 @@ pub fn init(runtime: *Runtime, cfg: Config, profiler: *Profiler) !Self {
     var global_ctx = try GlobalCtx.init(runtime, cfg);
     errdefer global_ctx.deinit(runtime.gpa);
 
+    const main_ctx = try global_ctx.createVmLocalCtx();
+
     switch (mode) {
         .singleThread => {
             vmode = VMode.initS();
-            main_core = Core.init(
-                CoreId{ .main = {} },
-                mode,
-                runtime,
-                null,
-                try global_ctx.createVmLocalCtx(),
-                profiler,
-            );
+            main_core = Core.init(runtime, main_ctx, profiler);
         },
         .multiThread => {
             if (Profiler.any_analysis) {
@@ -135,16 +112,8 @@ pub fn init(runtime: *Runtime, cfg: Config, profiler: *Profiler) !Self {
             }
 
             vmode = try VMode.initM(cfg, runtime, runtime.gpa, global_ctx);
-            errdefer vmode.deinit(runtime.gpa, global_ctx);
 
-            main_core = Core.init(
-                CoreId{ .main = {} },
-                mode,
-                runtime,
-                Core.CoreCtrl{ .main = vmode.m.main_ctrl },
-                try global_ctx.createVmLocalCtx(),
-                null,
-            );
+            main_core = Core.init(runtime, main_ctx, null);
         },
     }
 
@@ -303,35 +272,26 @@ inline fn prepareActivePair(self: *Self, ap: AST.ActivePair) !?Profiler.Interact
     };
 }
 
-inline fn execActivePairVmCore(self: *Self) !void {
-    try self.main_core.eval();
-}
+inline fn execActivePair(self: *Self) !void {
+    switch (self.vmode) {
+        .s => try self.main_core.eval(),
+        .m => |*m| {
+            // TODO:(kogora) implement warmup
+            std.debug.assert(!self.cfg.warmup);
 
-inline fn execActivePairMultiCores(self: *Self) !void {
-    // TODO:(kogora) implement warmup
-    std.debug.assert(!self.cfg.warmup);
-    if (self.cfg.warmup) {
-        try self.main_core.eval();
-        self.global_ctx.balanceEquations();
-        return;
+            if (self.cfg.warmup) {
+                try self.main_core.eval();
+                self.global_ctx.balanceEquations();
+                return;
+            }
+
+            try m.eval();
+        },
     }
-
-    try self.vmode.m.eval();
-}
-
-inline fn execActivePairMode(self: *Self, mode: CoreMode) !void {
-    switch (mode) {
-        .singleThread => try self.execActivePairVmCore(),
-        .multiThread => try self.execActivePairMultiCores(),
-    }
-}
-
-inline fn execActivePair(self: *Self, mode: CoreMode) !void {
-    try self.execActivePairMode(mode);
 }
 
 fn startCores(self: *Self) !void {
-    if (self.cfg.getMode() != .multiThread) {
+    if (self.vmode != .m) {
         return;
     }
 
@@ -344,7 +304,7 @@ fn startCores(self: *Self) !void {
 }
 
 fn stopCores(self: *Self) void {
-    if (self.cfg.getMode() != .multiThread) {
+    if (self.vmode != .m) {
         return;
     }
 
@@ -394,7 +354,7 @@ pub fn runProgram(self: *Self, program: AST.Program) !void {
             .active_pair => |ap| {
                 const interaction = try self.prepareActivePair(ap) orelse continue;
                 self.profiler.startInteraction(interaction);
-                try self.execActivePair(self.main_core.mode);
+                try self.execActivePair();
                 self.profiler.endInteraction(.{
                     .agent_heap = self.global_ctx.agent_heap,
                     .name_heap = self.global_ctx.name_heap,

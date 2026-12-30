@@ -242,7 +242,7 @@ pub const GlobalCtx = struct {
         self.heap_storage.deinit(gpa);
     }
 
-    pub fn createLocalCtx(self: GlobalCtx, index: usize) Core.LocalCtx {
+    pub fn workerCtx(self: GlobalCtx, index: usize) Core.LocalCtx {
         const heaps = self.heap_storage.multi;
         return .{
             .agent_heap = heaps.agent_heap.getUser(index),
@@ -262,16 +262,6 @@ pub const GlobalCtx = struct {
             .name_heap = self.name_heap,
             .equation_fetcher = self.equation_fetcher,
         };
-    }
-
-    pub fn destroyLocalCtx(
-        self: GlobalCtx,
-        local_ctx: Core.LocalCtx,
-        gpa: std.mem.Allocator,
-    ) void {
-        _ = self;
-        _ = local_ctx;
-        _ = gpa;
     }
 
     pub fn balanceEquations(self: *GlobalCtx) void {

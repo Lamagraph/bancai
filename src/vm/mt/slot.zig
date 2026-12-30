@@ -1,10 +1,10 @@
 //! A worker core together with its thread and control channels.
 const std = @import("std");
 
+const max_empty_scans = @import("config").max_empty_scans;
 const Runtime = @import("shared_runtime");
 
 const Core = @import("../core.zig");
-const CoreId = @import("../core_types.zig").CoreId;
 const VmError = @import("../core_types.zig").Error;
 const GlobalCtx = @import("../global_ctx.zig").GlobalCtx;
 
@@ -14,23 +14,20 @@ const SigChannel = @import("signals.zig").SigChannel;
 const Snapshot = @import("search_policy.zig").Snapshot;
 
 const Self = @This();
+const log = std.log.scoped(.core);
 
 ctrl: *WorkerCtrl,
 sig_ch: *SigChannel,
 
+raw_id: u32,
 core: Core,
 thread: ?std.Thread = null,
 
-pub fn deinit(
-    self: *Self,
-    global_ctx: GlobalCtx,
-    gpa: std.mem.Allocator,
-) void {
+pub fn deinit(self: *Self, gpa: std.mem.Allocator) void {
     std.debug.assert(self.thread == null);
 
     gpa.destroy(self.sig_ch);
     gpa.destroy(self.ctrl);
-    global_ctx.destroyLocalCtx(self.core.local_ctx, gpa);
 }
 
 pub fn init(
@@ -42,9 +39,6 @@ pub fn init(
     gpa: std.mem.Allocator,
     global_ctx: GlobalCtx,
 ) !void {
-    const ctx = global_ctx.createLocalCtx(index);
-    errdefer global_ctx.destroyLocalCtx(ctx, gpa);
-
     const ctrl = try gpa.create(WorkerCtrl);
     errdefer gpa.destroy(ctrl);
 
@@ -57,19 +51,80 @@ pub fn init(
     self.* = .{
         .ctrl = ctrl,
         .sig_ch = sig_ch,
-        .core = Core.init(
-            CoreId{ .worker = raw_id },
-            .multiThread,
-            runtime,
-            Core.CoreCtrl{ .worker = ctrl },
-            ctx,
-            null,
-        ),
+        .raw_id = raw_id,
+        .core = Core.init(runtime, global_ctx.workerCtx(index), null),
     };
 }
 
 pub fn rawId(self: *const Self) u32 {
-    return self.core.id.worker;
+    return self.raw_id;
+}
+
+/// Keep the slot at a stable address until join. Do not touch self.thread
+/// here. Multi may store the handle after the worker starts.
+pub fn run(self: *Self) void {
+    const c = &self.core;
+    const ctrl = self.ctrl;
+
+    { // Init work (newborn -> applicant)
+        const new_state = ctrl.getStatePriv().applicantState();
+        ctrl.putState(new_state);
+    }
+    defer { // Deinit work (goner -> corpse)
+        const new_state = ctrl.getStatePriv().corpseState();
+        ctrl.putState(new_state);
+    }
+
+    var empty_scans: usize = 0;
+
+    live: while (true) {
+        var cur_state = ctrl.getStatePriv();
+
+        if (cur_state != .goner) {
+            if (ctrl.receiveSig()) |sig| {
+                cur_state = cur_state.sigNextState(sig) orelse cur_state;
+
+                if (cur_state == .searching) empty_scans = 0;
+
+                // Must precede ackSig: the VM relies on it.
+                ctrl.putState(cur_state);
+                ctrl.ackSig();
+            }
+        }
+
+        switch (cur_state) {
+            .searching, .busy => {
+                const eq = c.local_ctx.fetchEquation() orelse {
+                    empty_scans += 1;
+
+                    if (empty_scans >= max_empty_scans) {
+                        ctrl.putState(cur_state.applicantState());
+                    }
+
+                    continue :live;
+                };
+                empty_scans = 0;
+
+                if (cur_state == .searching) {
+                    cur_state = cur_state.busyState();
+                    ctrl.putState(cur_state);
+                }
+
+                Core.Interaction.evalEquation(c, eq) catch |err| {
+                    log.err("core-{}: {s}", .{ self.raw_id, @errorName(err) });
+                    ctrl.putState(cur_state.gonerState());
+                };
+            },
+            .applicant => {
+                std.atomic.spinLoopHint();
+            },
+            .goner => {
+                log.debug("core-{} is a goner", .{self.raw_id});
+                break :live;
+            },
+            .corpse, .newborn => unreachable,
+        }
+    }
 }
 
 pub fn scatterStop(self: *Self) VmError!void {
