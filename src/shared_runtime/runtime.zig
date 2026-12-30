@@ -136,6 +136,29 @@ test "arity must fit the agent ports before registration or narrowing" {
     try std.testing.expectError(error.ArityMismatch, arities.get(id, 256 + capacity));
 }
 
+test "builtin arities match the IDs assigned by name" {
+    var arities = try ArityMap.init(std.testing.allocator);
+    defer arities.deinit();
+
+    for (Builtin.builtin_agents) |agent| {
+        const id = Builtin.BuiltinNameMap.get(agent.name).?;
+        try std.testing.expectEqual(agent.arity, arities.arityOf(id));
+    }
+}
+
+test "an unregistered ID can precede an agent with zero ports" {
+    var arities = try ArityMap.init(std.testing.allocator);
+    defer arities.deinit();
+
+    const id = Builtin.user_agent_id_start;
+    _ = try arities.get(id + 1, 0);
+    _ = try arities.get(id, 2);
+
+    try std.testing.expectEqual(2, arities.arityOf(id));
+    try std.testing.expectError(error.ArityMismatch, arities.get(id + 1, 1));
+    try std.testing.expectEqual(0, arities.arityOf(id + 1));
+}
+
 pub const RuleSearchResult = struct {
     rules: []ConditionedRule,
     tag: Tag,
