@@ -193,7 +193,6 @@ pub fn build(b: *std.Build) void {
 
     mod_shared_runtime.addImport("vm", mod_vm);
     mod_shared_runtime.addImport("compilation", mod_compilation);
-    mod_compilation.addImport("vm", mod_vm);
     mod_profiler.addImport("shared_runtime", mod_shared_runtime);
     mod_ast.addImport("profiler", mod_profiler);
 

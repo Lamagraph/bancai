@@ -22,7 +22,6 @@ const Special = Types.Special;
 const Name = Types.Name;
 const Value = Types.Value;
 const Equation = Types.Equation;
-const number_id = @import("vm").Builtin.number_id;
 
 pub const Port = Condition.Port;
 
@@ -440,7 +439,7 @@ pub fn compileNumRule(
     }
 
     return CompiledRule{
-        .{ .agents = .{ .lhs = agent_id, .rhs = number_id } },
+        .{ .agents = .{ .lhs = agent_id, .rhs = Agent.number_id } },
         try toArenaOwnedSlice(ConditionedRule, &lst, runtime.gpa, runtime.arena),
     };
 }
