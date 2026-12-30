@@ -8,7 +8,7 @@ const Profiler = @import("profiler");
 
 const clap = @import("clap");
 
-const interaction_profiler = if (Profiler.profile_memory)
+const interaction_profiler = if (Profiler.profile_agent_counts)
     "    --profiling-window <usize>      Window between profiling prints.\n"
 else
     "";
@@ -90,7 +90,7 @@ pub fn main(init: std.process.Init) !void {
     };
 
     const profiling_window: ?usize = profiling_window: {
-        if (Profiler.profile_memory) {
+        if (Profiler.profile_agent_counts) {
             const maybe_window = res.args.@"profiling-window";
             if (maybe_window != null and maybe_window.? == 0) {
                 std.log.err("Profiling window cannot be zero.", .{});

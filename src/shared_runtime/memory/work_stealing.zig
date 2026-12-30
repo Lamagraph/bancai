@@ -75,7 +75,6 @@ pub fn WorkStealingHeap(comptime T: type, comptime options: Options) type {
                 .allocOne = allocOne,
                 .freeOne = freeOne,
                 .getUsage = null,
-                .getAgentStructure = null,
             };
 
             /// Called before workers start, while the global pool is exclusive.

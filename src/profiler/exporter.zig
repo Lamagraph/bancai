@@ -21,8 +21,8 @@ runtime: *const Runtime,
 pub fn getStatementName(self: *const Self, stmt: Profiler.Statement) ![]u8 {
     return std.fmt.allocPrint(self.runtime.gpa, "{}{s}~{s}", .{
         stmt.id,
-        self.runtime.getAgentName(stmt.interaction.lhs).?,
-        self.runtime.getAgentName(stmt.interaction.rhs).?,
+        self.runtime.getAgentName(stmt.root_pair.lhs).?,
+        self.runtime.getAgentName(stmt.root_pair.rhs).?,
     });
 }
 

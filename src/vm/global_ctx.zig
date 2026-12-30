@@ -2,6 +2,7 @@
 const std = @import("std");
 
 const BuildConfig = @import("config");
+const Profiler = @import("profiler");
 const Runtime = @import("shared_runtime");
 const Memory = Runtime.Memory;
 const EquationFetcher = Runtime.EquationFetcher;
@@ -261,6 +262,10 @@ pub const GlobalCtx = struct {
             .agent_heap = self.agent_heap,
             .name_heap = self.name_heap,
             .equation_fetcher = self.equation_fetcher,
+            .profiled_heap = if (Profiler.profile_agent_counts and self.heap_storage == .single)
+                &self.heap_storage.single.agent_heap
+            else
+                null,
         };
     }
 

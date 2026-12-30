@@ -52,6 +52,7 @@ pub const LocalCtx = struct {
     name_heap: Memory.Heap(Name),
     agent_heap: Memory.Heap(Agent),
     equation_fetcher: EquationFetcher,
+    profiled_heap: ?Profiler.ProfiledHeap = null,
 
     pub inline fn allocOneAgent(self: LocalCtx) !*Agent {
         return self.agent_heap.allocOne();

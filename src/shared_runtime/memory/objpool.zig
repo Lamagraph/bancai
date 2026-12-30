@@ -39,7 +39,6 @@ pub fn ObjPool(comptime T: type) type {
             .allocOne = allocOne,
             .freeOne = freeOne,
             .getUsage = getUsage,
-            .getAgentStructure = null,
         };
 
         pub fn heap(self: *Self) Heap(T) {

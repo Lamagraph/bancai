@@ -1,7 +1,5 @@
 const std = @import("std");
 
-const Types = @import("types.zig");
-
 pub const MemorySource = @import("memory/memory_source.zig");
 pub const BasicHeap = @import("memory/basic.zig").BasicHeap;
 pub const ObjPool = @import("memory/objpool.zig").ObjPool;
@@ -25,17 +23,6 @@ pub const Config = struct {
     max_heap_size: ?usize = null,
     /// Work-stealing growth step. Defaults to the initial entry count.
     blocks_per_region: ?usize = null,
-};
-
-pub const max_agent_structure_ids = 1024;
-
-pub const AgentCount = struct {
-    id: Types.Agent.Id,
-    cnt: usize,
-
-    pub fn lessThan(_: void, a: AgentCount, b: AgentCount) bool {
-        return a.cnt < b.cnt;
-    }
 };
 
 pub const Usage = struct {
@@ -65,7 +52,6 @@ pub fn Heap(comptime T: type) type {
             allocOne: *const fn (*anyopaque) Error!*T,
             freeOne: *const fn (*anyopaque, elem: *T) void,
             getUsage: ?*const fn (*anyopaque) Usage,
-            getAgentStructure: ?*const fn (*anyopaque, []AgentCount) u32,
         };
 
         pub inline fn allocOne(self: Self) Error!*T {
@@ -80,11 +66,6 @@ pub fn Heap(comptime T: type) type {
             const usage = self.vtable.getUsage orelse
                 @panic("Memory usage is unavailable for this heap");
             return usage(self.ptr);
-        }
-
-        /// Returns the number of different agents.
-        pub inline fn getAgentStructure(self: Self, structure_data: []AgentCount) u32 {
-            return self.vtable.getAgentStructure.?(self.ptr, structure_data);
         }
     };
 }

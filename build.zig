@@ -295,7 +295,7 @@ pub fn build(b: *std.Build) void {
     golden_testing_run_cmd.addArtifactArg(exe);
     golden_testing_run_cmd.addArg(mode_str);
 
-    const test_step = b.step("test", "Run tests");
+    const test_step = b.step("test", "Run tests (unit tests only with profiling)");
     test_step.dependOn(&run_exe_tests.step);
 
     for (submodules) |submodule| {
@@ -305,5 +305,9 @@ pub fn build(b: *std.Build) void {
     }
 
     test_step.dependOn(&run_golden_tests_tests.step);
-    test_step.dependOn(&golden_testing_run_cmd.step);
+
+    // Golden comparisons require empty stderr and runs on multiple cores.
+    if (!debug_printing.benchmark and !debug_printing.print_memory_usage) {
+        test_step.dependOn(&golden_testing_run_cmd.step);
+    }
 }

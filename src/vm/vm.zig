@@ -257,7 +257,7 @@ inline fn ruleStmt(self: *Self, rule: AST.Rule) !void {
     }
 }
 
-inline fn prepareActivePair(self: *Self, ap: AST.ActivePair) !?Profiler.Interaction {
+inline fn prepareActivePair(self: *Self, ap: AST.ActivePair) !?Profiler.RootPair {
     const lhs = try self.objToValue(ap.lhs.val);
     const rhs = try self.objToValue(ap.rhs.val);
     const eq = EquationUnnormalized{ .lhs = lhs, .rhs = rhs };
@@ -340,6 +340,21 @@ fn printCoreStat(name: []const u8, interactions: u64, total: u64) void {
     std.debug.print("core-{s}: {} interactions ({d:.1}%)\n", .{ name, interactions, share });
 }
 
+fn finishReduction(self: *Self) void {
+    const local = self.main_core.local_ctx;
+    self.profiler.endReduction(local.profiled_heap);
+
+    const usage: ?Profiler.HeapUsage = if (BuildConfig.debug_printing.print_memory_usage)
+        .{
+            .agents = local.agent_heap.getUsage(),
+            .names = local.name_heap.getUsage(),
+        }
+    else
+        null;
+
+    self.profiler.reportStatement(usage);
+}
+
 pub fn runProgram(self: *Self, program: AST.Program) !void {
     defer self.printCoreStats();
     try self.startCores();
@@ -352,13 +367,10 @@ pub fn runProgram(self: *Self, program: AST.Program) !void {
             .use_stmt => |import_path| try self.useStmt(import_path),
             .rule => |rule| try self.ruleStmt(rule),
             .active_pair => |ap| {
-                const interaction = try self.prepareActivePair(ap) orelse continue;
-                self.profiler.startInteraction(interaction);
+                const root_pair = try self.prepareActivePair(ap) orelse continue;
+                self.profiler.startReduction(root_pair);
                 try self.execActivePair();
-                self.profiler.endInteraction(.{
-                    .agent_heap = self.global_ctx.agent_heap,
-                    .name_heap = self.global_ctx.name_heap,
-                });
+                self.finishReduction();
             },
             else => unreachable,
         }
