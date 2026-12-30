@@ -32,6 +32,8 @@ pub const Token = struct {
 
         numeric_literal,
 
+        dlr,
+
         lparen,
         rparen,
         fatrightarrow,
@@ -71,6 +73,7 @@ pub const Token = struct {
                 .keyword_const => "const",
                 .keyword_use => "use",
                 .keyword_otherwise => "otherwise",
+                .dlr => "$",
                 .lparen => "(",
                 .rparen => ")",
                 .fatrightarrow => "=>",
@@ -223,6 +226,10 @@ pub const Tokenizer = struct {
                 '0'...'9' => {
                     result.tag = .numeric_literal;
                     continue :state .numeric_literal;
+                },
+                '$' => {
+                    self.advance();
+                    result.tag = .dlr;
                 },
                 '(' => {
                     self.advance();
@@ -528,6 +535,10 @@ test "strings" {
 
 test "keywords" {
     try testTokenize("hello const return ifce free", &.{ .identifier, .keyword_const, .identifier, .identifier, .keyword_free });
+}
+
+test "dollar_sign" {
+    try testTokenize("$ $abc $\nabc", &.{ .dlr, .dlr, .identifier, .dlr, .identifier });
 }
 
 test "different assignments" {

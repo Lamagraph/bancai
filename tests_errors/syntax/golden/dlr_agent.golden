@@ -1,0 +1,4 @@
+Syntax error on line 2 index 7: Expected statement, found token: (
+
+$Agent(a) >< n => n ~ a;
+      ^
