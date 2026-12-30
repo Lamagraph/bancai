@@ -79,48 +79,59 @@ pub fn getAgentName(self: *const Self, agent_id: Agent.Id) ?[]const u8 {
 }
 
 pub const ArityMap = struct {
-    map: std.AutoHashMap(Agent.Id, Agent.Arity),
+    allocator: std.mem.Allocator,
+    // IDs can be assigned before validation. Zero is a valid arity.
+    entries: std.ArrayList(?Agent.Arity),
 
     pub fn get(self: *ArityMap, id: Agent.Id, port_count: usize) !Agent.Arity {
         if (port_count > Types.max_ports) return error.ArityMismatch;
 
-        if (self.map.get(id)) |arity| {
-            if (arity != @as(u8, @intCast(port_count))) {
-                return error.ArityMismatch;
-            }
-            return arity;
-        } else {
-            const arity: u8 = @intCast(port_count);
-            try self.map.put(id, arity);
+        if (id >= self.entries.items.len) {
+            const missing = id - self.entries.items.len + 1;
+            try self.entries.appendNTimes(self.allocator, null, missing);
+        } else if (self.entries.items[id]) |arity| {
+            if (arity != port_count) return error.ArityMismatch;
+
             return arity;
         }
+
+        const arity: Agent.Arity = @intCast(port_count);
+        self.entries.items[id] = arity;
+        return arity;
     }
 
     pub fn arityOf(self: *const ArityMap, id: Agent.Id) Agent.Arity {
-        return self.map.get(id).?;
+        return self.entries.items[id].?;
     }
 
     pub fn init(allocator: std.mem.Allocator) !ArityMap {
-        var map = std.AutoHashMap(Agent.Id, Agent.Arity).init(allocator);
+        var entries: std.ArrayList(?Agent.Arity) = .empty;
+        try entries.resize(allocator, Builtin.user_agent_id_start);
 
-        for (Builtin.builtin_agents) |builtin_ag| {
-            try map.put(Builtin.BuiltinNameMap.get(builtin_ag.name).?, builtin_ag.arity);
+        entries.items[Agent.number_id] = null;
+
+        for (Builtin.builtin_agents, entries.items[1..]) |agent, *entry| {
+            entry.* = agent.arity;
         }
 
         return .{
-            .map = map,
+            .allocator = allocator,
+            .entries = entries,
         };
+    }
+
+    pub fn deinit(self: *ArityMap) void {
+        self.entries.deinit(self.allocator);
     }
 };
 
 test "arity must fit the agent ports before registration or narrowing" {
     var arities = try ArityMap.init(std.testing.allocator);
-    defer arities.map.deinit();
+    defer arities.deinit();
     const id = Builtin.user_agent_id_start;
     const capacity = Types.max_ports;
 
     try std.testing.expectError(error.ArityMismatch, arities.get(id, capacity + 1));
-    try std.testing.expect(!arities.map.contains(id));
     try std.testing.expectEqual(capacity, try arities.get(id, capacity));
     try std.testing.expectError(error.ArityMismatch, arities.get(id, 256 + capacity));
 }
