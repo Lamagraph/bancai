@@ -82,7 +82,7 @@ The following options apply only to work-stealing heaps.
 
 | Option | Default | Description |
 |---|---|---|
-| `-Dblock_size=N` | `8` | Entries per full block (minimum 1) |
+| `-Dblock_size=N` | `64` | Entries per full block (minimum 1) |
 | `-Dprivate_capacity=N` | `2` | Full blocks per private cache |
 | `-Dstealable_capacity=N` | `16` | Block slots exposed to peers per stealable cache |
 | `-Dsteal_attempts=N` | Half the threads, rounded down | Peers checked before requesting a block from the global pool |
@@ -100,8 +100,8 @@ core. Profiling with `-Dbenchmark` or `-Dprint-memory-usage` requires `-t 1`.
 
 In work-stealing mode, the name heap and each [agent class](MEMORY.md)
 prefill private caches when their reserve covers every worker. With the
-default cache size of 23 entries and four workers, names start in the
-global pool for `-m 91` and in private caches for `-m 92`.
+default cache size of 191 entries and four workers, names start in the
+global pool for `-m 763` and in private caches for `-m 764`.
 
 `--blocks-per-region` must be positive when set. The product of the block count
 and `block_size` must fit in `usize`. Starting with `-m 0` requires an explicit
@@ -134,7 +134,7 @@ zig build run -Dmulti_heap=shared -Dheap=objpool -- -t 4 -f tests/sorting.in
 ```
 
 Reserve 4096 agents and 4096 names and grow by up to 128 blocks at a time
-(1024 entries at the default block size).
+(8192 entries at the default block size).
 
 ```sh
 zig build run -- -t 8 --initial-heap-entries 4096 --blocks-per-region 128 \

@@ -7,7 +7,7 @@ const Selection = @import("../selection.zig");
 const Global = @import("work_stealing/global_pool.zig");
 
 pub const Options = struct {
-    block_size: usize = 8,
+    block_size: usize = 64,
     private_capacity: usize = 2,
     stealable_capacity: usize = 16,
     steal_attempts: ?usize = null,
