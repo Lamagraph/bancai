@@ -1,3 +1,5 @@
+// Deprecated, because optimization with $name is not used here
+
 // This benchmark requires 2^20 * 16 heap size.
 
 MakeRandomList(lst1) ~ 800000;
