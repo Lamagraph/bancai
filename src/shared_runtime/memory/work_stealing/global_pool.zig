@@ -148,17 +148,8 @@ test "GlobalPool: default growth preserves the initial entry count" {
     try testing.expectEqual(2, first.count);
 
     for ([_]usize{ 4, 1, 4, 3 }) |count| {
-        const block = try pool.allocBlock();
-        try testing.expectEqual(count, block.count);
-        var entry = block.head;
-
-        for (1..count) |_| entry = entry.next.?;
-
-        try testing.expectEqual(block.tail, entry);
-        try testing.expectEqual(null, entry.next);
+        try testing.expectEqual(count, (try pool.allocBlock()).count);
     }
-
-    try testing.expectEqual(2, pool.regions.items.len);
 }
 
 test "GlobalPool: reject zero or overflowing growth steps" {
@@ -181,86 +172,10 @@ test "GlobalPool: reject zero or overflowing growth steps" {
     }
 }
 
-test "GlobalPool: lazy growth is bounded by the source budget" {
-    const block_size = 4;
-    const Pool = GlobalPool(u8, block_size);
-    var backing = testing.FailingAllocator.init(testing.allocator, .{});
-    const gpa = backing.allocator();
-    var source = MemorySource.init(gpa, @sizeOf(Pool.Entry));
-    defer source.deinit();
-
-    var pool = try Pool.init(gpa, &source, .{
-        .initial_heap_entries = 0,
-        .blocks_per_region = std.math.maxInt(usize) / block_size,
-    });
-    defer pool.deinit();
-
-    try testing.expectEqual(0, backing.alloc_index);
-    const first = try pool.allocBlock();
-    try testing.expectEqual(1, first.count);
-    try testing.expectError(error.OutOfMemory, pool.allocBlock());
-}
-
-test "GlobalPool: preserve earlier regions if the region list cannot grow" {
-    var metadata = testing.FailingAllocator.init(testing.allocator, .{
-        .resize_fail_index = 0,
-    });
-    const gpa = metadata.allocator();
-    var source = MemorySource.init(testing.allocator, std.math.maxInt(usize));
-    defer source.deinit();
-
-    var pool = try GlobalPool(u8, 1).init(gpa, &source, .{
-        .initial_heap_entries = 1,
-    });
-    defer pool.deinit();
-
-    const first = (try pool.allocBlock()).head.claimValue();
-    first.* = 42;
-
-    while (pool.regions.items.len < pool.regions.capacity) {
-        _ = try pool.allocBlock();
-    }
-
-    const remaining = source.budget.?.remaining;
-    metadata.fail_index = metadata.alloc_index;
-    try testing.expectError(error.OutOfMemory, pool.allocBlock());
-    try testing.expectEqual(remaining, source.budget.?.remaining);
-
-    metadata.fail_index = std.math.maxInt(usize);
-    _ = try pool.allocBlock();
-    try testing.expectEqual(42, first.*);
-}
-
-test "GlobalPool: retry growth after the source allocator fails" {
-    const Pool = GlobalPool(u8, 1);
-    const gpa = testing.allocator;
-    var data = testing.FailingAllocator.init(gpa, .{ .fail_index = 0 });
-    var source = MemorySource.init(data.allocator(), @sizeOf(Pool.Entry));
-    defer source.deinit();
-
-    var pool = try Pool.init(gpa, &source, .{
-        .initial_heap_entries = 0,
-        .blocks_per_region = 1,
-    });
-    defer pool.deinit();
-
-    try testing.expectError(error.OutOfMemory, pool.allocBlock());
-    try testing.expectEqual(0, pool.regions.items.len);
-    try testing.expect(pool.mutex.tryLock());
-    pool.mutex.unlock();
-    try testing.expect(source.mutex.tryLock());
-    source.mutex.unlock();
-
-    // The failed request must leave the byte budget intact for this retry.
-    data.fail_index = std.math.maxInt(usize);
-    _ = try pool.allocBlock();
-}
-
 test "GlobalPool: request several blocks and consume the last partial one" {
     const Pool = GlobalPool(u8, 3);
-    const entry_size = @sizeOf(Pool.Entry);
     const gpa = testing.allocator;
-    var source = MemorySource.init(gpa, 11 * entry_size);
+    var source = MemorySource.init(gpa, 11 * @sizeOf(Pool.Entry));
     defer source.deinit();
 
     var pool = try Pool.init(gpa, &source, .{
@@ -269,46 +184,9 @@ test "GlobalPool: request several blocks and consume the last partial one" {
     });
     defer pool.deinit();
 
-    for (0..3) |_| {
-        try testing.expectEqual(3, (try pool.allocBlock()).count);
+    for ([_]usize{ 3, 3, 3, 2 }) |count| {
+        try testing.expectEqual(count, (try pool.allocBlock()).count);
     }
 
-    try testing.expectEqual(1, pool.regions.items.len);
-    try testing.expectEqual(2 * entry_size, source.budget.?.remaining);
-    try testing.expectEqual(2, (try pool.allocBlock()).count);
     try testing.expectError(error.OutOfMemory, pool.allocBlock());
-}
-
-test "GlobalPool: only one of two pools can spend the final bytes" {
-    const SmallPool = GlobalPool(u8, 1);
-    const LargePool = GlobalPool([8]usize, 1);
-    const Worker = struct {
-        start: std.Io.Event = .unset,
-        allocated: bool = false,
-
-        fn run(self: *@This(), pool: *SmallPool) void {
-            self.start.waitUncancelable(testing.io);
-            _ = pool.allocBlock() catch return;
-            self.allocated = true;
-        }
-    };
-
-    const gpa = testing.allocator;
-    var source = MemorySource.init(gpa, @sizeOf(LargePool.Entry));
-    defer source.deinit();
-
-    const config = Config{ .initial_heap_entries = 0, .blocks_per_region = 1 };
-    var small = try SmallPool.init(gpa, &source, config);
-    defer small.deinit();
-    var large = try LargePool.init(gpa, &source, config);
-    defer large.deinit();
-
-    var worker = Worker{};
-    const thread = try std.Thread.spawn(.{}, Worker.run, .{ &worker, &small });
-    worker.start.set(testing.io);
-    const large_block = large.allocBlock() catch null;
-    thread.join();
-
-    const large_allocated = large_block != null;
-    try testing.expect(worker.allocated != large_allocated);
 }

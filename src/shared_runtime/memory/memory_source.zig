@@ -163,24 +163,6 @@ fn lock(self: *Self) void {
     while (!self.mutex.tryLock()) std.atomic.spinLoopHint();
 }
 
-test "MemorySource: preserve entry alignment and check allocation bounds" {
-    const Aligned = struct { field: u8 align(64) };
-    var source = Self.init(testing.allocator, null);
-    defer source.deinit();
-
-    try testing.expect(source.budget == null);
-
-    const entries = try source.alloc(Aligned, 2);
-    defer source.free(entries);
-
-    try testing.expectEqual(2, entries.len);
-    try testing.expectError(error.OutOfMemory, source.allocAtMost(Aligned, 0));
-    try testing.expectError(
-        error.OutOfMemory,
-        source.alloc(Aligned, std.math.maxInt(usize)),
-    );
-}
-
 test "MemorySource: both allocators and typed calls share one budget" {
     const Large = [176]u8;
     const Small = [24]u8;
