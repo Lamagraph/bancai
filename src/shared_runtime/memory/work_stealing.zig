@@ -4,12 +4,14 @@ const testing = std.testing;
 const Memory = @import("../memory.zig");
 const MemorySource = Memory.MemorySource;
 const Selection = @import("../selection.zig");
+const Global = @import("work_stealing/global_pool.zig");
 
 pub const Options = struct {
     block_size: usize = 8,
     private_capacity: usize = 2,
     stealable_capacity: usize = 16,
     steal_attempts: ?usize = null,
+    sharing: Global.Sharing = .pool,
 
     fn stealLimit(self: Options, user_count: usize) usize {
         std.debug.assert(user_count > 0);
@@ -33,7 +35,7 @@ pub fn WorkStealingHeap(comptime T: type, comptime options: Options) type {
         private_capacity,
     );
 
-    const GlobalPool = @import("work_stealing/global_pool.zig").GlobalPool(T, block_size);
+    const GlobalPool = Global.GlobalPool(T, block_size, options.sharing);
 
     const StealableCache = @import("work_stealing/stealable_cache.zig").StealableCache(
         T,
@@ -161,28 +163,39 @@ pub fn WorkStealingHeap(comptime T: type, comptime options: Options) type {
         };
 
         /// Users borrow the embedded global pool. Keep self at a stable address.
+        /// If the reserve cannot fill all private caches, leave it in the
+        /// global pool for any worker.
         pub fn init(
             self: *Self,
             gpa: std.mem.Allocator,
             source: *MemorySource,
             user_count: usize,
             config: Memory.Config,
+            reserve: usize,
         ) !void {
+            if (options.sharing != .pool and user_count != 1) {
+                return error.InvalidSlotCount;
+            }
+
             if (StealableCache.stealing_enabled) {
                 try Selection.validateSlotCount(user_count);
             } else if (user_count == 0) {
                 return error.InvalidSlotCount;
             }
 
-            const entries_per_user = config.initial_heap_entries / user_count;
-
-            if (entries_per_user < PrivateCache.entries_limit) {
-                return error.InvalidHeapSize;
-            }
-
-            self.global_pool = try GlobalPool.init(gpa, source, config);
+            self.global_pool = try GlobalPool.init(gpa, source, config, reserve);
             errdefer self.global_pool.deinit();
 
+            const prefill = reserve / user_count >= PrivateCache.entries_limit;
+            try self.initUsers(gpa, user_count, prefill);
+        }
+
+        fn initUsers(
+            self: *Self,
+            gpa: std.mem.Allocator,
+            user_count: usize,
+            prefill: bool,
+        ) !void {
             self.users = try gpa.alloc(User, user_count);
             errdefer gpa.free(self.users);
 
@@ -206,7 +219,7 @@ pub fn WorkStealingHeap(comptime T: type, comptime options: Options) type {
                     .global_pool = &self.global_pool,
                 };
 
-                user.prefillPrivateCache();
+                if (prefill) user.prefillPrivateCache();
             }
         }
 
@@ -223,6 +236,7 @@ pub fn WorkStealingHeap(comptime T: type, comptime options: Options) type {
             return self.users[index].heap();
         }
 
+        /// The VM and worker zero take turns using the same cache.
         pub fn getVmUser(self: *Self) Heap {
             return self.getUser(0);
         }
@@ -236,7 +250,7 @@ test "WorkStealingHeap: reuse the only entry after another thread frees it" {
     defer source.deinit();
 
     var pool: Heap = undefined;
-    try pool.init(gpa, &source, 2, .{ .initial_heap_entries = 1 });
+    try pool.init(gpa, &source, 2, .{ .initial_heap_entries = 1 }, 1);
     defer pool.deinit(gpa);
 
     const local = pool.getVmUser();

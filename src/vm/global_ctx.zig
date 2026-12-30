@@ -106,11 +106,12 @@ fn Heaps(comptime mode: HeapMode) type {
             const source = &self.source;
             const cores_num = config.cores_num;
             const memory = config.memory;
+            const reserve = memory.initial_heap_entries;
 
-            try self.agent_heap.init(gpa, source, cores_num, memory);
+            try self.agent_heap.init(gpa, source, cores_num, memory, reserve);
             errdefer self.agent_heap.deinit(gpa);
 
-            try self.name_heap.init(gpa, source, cores_num, memory);
+            try self.name_heap.init(gpa, source, cores_num, memory, reserve);
         }
     };
 }

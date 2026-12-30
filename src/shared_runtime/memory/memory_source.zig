@@ -71,6 +71,15 @@ pub fn allocAtMost(
     self.lock();
     defer self.mutex.unlock();
 
+    return self.allocAtMostUnlocked(T, max_count);
+}
+
+/// The caller must have exclusive access to the source.
+pub fn allocAtMostUnlocked(
+    self: *Self,
+    comptime T: type,
+    max_count: usize,
+) ![]T {
     const count = self.availableCount(T, max_count);
 
     if (count == 0) return error.OutOfMemory;

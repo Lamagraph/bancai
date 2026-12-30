@@ -4,8 +4,14 @@ const Types = @import("types.zig");
 
 pub const MemorySource = @import("memory/memory_source.zig");
 pub const BasicHeap = @import("memory/basic.zig").BasicHeap;
-pub const LockedHeap = @import("memory/locked.zig").LockedHeap;
 pub const ObjPool = @import("memory/objpool.zig").ObjPool;
+
+const Growing = @import("memory/growing.zig");
+pub const GrowingHeap = Growing.GrowingHeap;
+pub const SingleThreadedGrowingHeap = Growing.SingleThreadedGrowingHeap;
+
+pub const SharedHeap = @import("memory/shared.zig").SharedHeap;
+
 const WorkStealing = @import("memory/work_stealing.zig");
 pub const WorkStealingHeap = WorkStealing.WorkStealingHeap;
 pub const WorkStealingOptions = WorkStealing.Options;
@@ -83,60 +89,6 @@ pub fn Heap(comptime T: type) type {
     };
 }
 
-/// Owns one heap shared by the VM and all workers.
-/// Initialize in place because LockedHeap borrows the inner heap.
-pub fn SharedHeap(comptime T: type, comptime InnerHeap: type) type {
-    return struct {
-        const Self = @This();
-
-        inner_heap: InnerHeap,
-        locked: LockedHeap(T),
-
-        pub fn init(
-            self: *Self,
-            gpa: std.mem.Allocator,
-            capacity: usize,
-        ) !void {
-            self.inner_heap = try .init(gpa, capacity);
-            self.locked = .init(self.inner_heap.heap());
-        }
-
-        pub fn deinit(self: *Self, gpa: std.mem.Allocator) void {
-            self.inner_heap.deinit(gpa);
-        }
-
-        pub fn getUser(self: *Self, _: usize) Heap(T) {
-            return self.locked.heap();
-        }
-
-        pub fn getVmUser(self: *Self) Heap(T) {
-            return self.locked.heap();
-        }
-    };
-}
-
-test "SharedHeap: the VM and all workers use the same heap" {
-    const gpa = std.testing.allocator;
-
-    inline for (.{ BasicHeap(u32), ObjPool(u32) }) |InnerHeap| {
-        var pool: SharedHeap(u32, InnerHeap) = undefined;
-        try pool.init(gpa, 1);
-        defer pool.deinit(gpa);
-
-        const vm = pool.getVmUser();
-        const worker = pool.getUser(1);
-        try std.testing.expectEqual(vm.ptr, worker.ptr);
-
-        const item = try vm.allocOne();
-        try std.testing.expectError(error.OutOfMemory, worker.allocOne());
-        worker.freeOne(item);
-
-        const reused = try pool.getUser(0).allocOne();
-        try std.testing.expectEqual(item, reused);
-        vm.freeOne(reused);
-    }
-}
-
 test {
-    _ = .{ MemorySource, BasicHeap, LockedHeap, ObjPool, WorkStealingHeap };
+    _ = .{ MemorySource, BasicHeap, ObjPool, GrowingHeap, SharedHeap, WorkStealingHeap };
 }
