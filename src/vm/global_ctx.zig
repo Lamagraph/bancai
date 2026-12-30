@@ -14,6 +14,7 @@ const EquationUnnormalized = Types.EquationUnnormalized;
 
 const Core = @import("core.zig");
 const Config = @import("config.zig").Config;
+const FetcherStorage = @import("fetcher_storage.zig").FetcherStorage;
 const Link = @import("link.zig");
 
 const HeapMode = enum { single, shared, work_stealing };
@@ -156,57 +157,6 @@ const HeapStorage = union(enum) {
     }
 };
 
-const SingleFetcher = EquationFetcher.ThreeDeque;
-const MultiFetcher = switch (BuildConfig.fetcher) {
-    .shared => EquationFetcher.SharedThreeDeque,
-    .work_stealing => EquationFetcher.WorkStealingThreeDeque,
-};
-
-const FetcherStorage = union(enum) {
-    const Self = @This();
-
-    single: *SingleFetcher,
-    multi: *MultiFetcher,
-
-    fn init(gpa: std.mem.Allocator, config: Config) !Self {
-        switch (config.getMode()) {
-            .singleThread => {
-                const single = try gpa.create(SingleFetcher);
-                single.* = .init(gpa);
-                return .{ .single = single };
-            },
-
-            .multiThread => {
-                const multi = try gpa.create(MultiFetcher);
-                errdefer gpa.destroy(multi);
-
-                try multi.init(gpa, config.cores_num);
-                return .{ .multi = multi };
-            },
-        }
-    }
-
-    fn deinit(self: Self, gpa: std.mem.Allocator) void {
-        switch (self) {
-            .single => |single| {
-                single.deinit();
-                gpa.destroy(single);
-            },
-            .multi => |multi| {
-                multi.deinit(gpa);
-                gpa.destroy(multi);
-            },
-        }
-    }
-
-    fn getVmUser(self: Self) EquationFetcher {
-        return switch (self) {
-            .single => |single| single.equationFetcher(.lifo),
-            .multi => |multi| multi.getVmUser(),
-        };
-    }
-};
-
 pub const GlobalCtx = struct {
     heap_storage: HeapStorage,
     fetcher_storage: FetcherStorage,
@@ -234,7 +184,7 @@ pub const GlobalCtx = struct {
 
             .agent_heap = heap_storage.getAgentHeap(),
             .name_heap = heap_storage.getNameHeap(),
-            .equation_fetcher = fetcher_storage.getVmUser(),
+            .equation_fetcher = fetcher_storage.mainFetcher(),
         };
     }
 
@@ -248,7 +198,7 @@ pub const GlobalCtx = struct {
         return .{
             .agent_heap = heaps.agent_heap.getUser(index),
             .name_heap = heaps.name_heap.getUser(index),
-            .equation_fetcher = self.fetcher_storage.multi.getUser(index),
+            .equation_fetcher = self.fetcher_storage.workerFetcher(index),
         };
     }
 
