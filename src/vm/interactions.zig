@@ -48,8 +48,10 @@ fn evalCondition(c: *Core, lagent: AgentRef, ragent: AgentRef, instructions: []C
 
                     const owner = _owner.asPtr();
                     const idx = port.idx orelse break :val .{ .agent = owner };
-                    owner.ports[idx] = owner.ports[idx].resolve(c.local_ctx.name_heap);
-                    switch (owner.ports[idx]) {
+                    const value = owner.port(idx);
+                    value.* = value.resolve(c.local_ctx.name_heap);
+
+                    switch (value.*) {
                         .agent => |agent_ref| {
                             if (agent_ref.isNum()) {
                                 break :val .{ .special = agent_ref.asSpec() };

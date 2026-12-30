@@ -118,11 +118,11 @@ fn getAgentSymbolNested(runtime: *const Runtime, agent_ref: AgentRef, stream: *B
 
     const arity = runtime.agent_arities.arityOf(ag.id);
 
-    for (0..arity) |idx| {
-        const port = ag.ports[idx];
+    for (ag.ports(arity), 0..) |port, idx| {
         if (idx != 0) {
             try stream.write(", ", .{});
         }
+
         port_switch: switch (port) {
             .name => |_wire| {
                 var wire = _wire;

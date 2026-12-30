@@ -11,13 +11,27 @@ pub const Ports = [max_ports]Value;
 
 pub const Agent = struct {
     id: Id align(@alignOf(Ports)),
-    ports: Ports = undefined,
+    storage: Ports = undefined,
     pub const Id = u32;
     pub const Arity = u8;
     pub const number_id: Id = 0;
 
     pub fn asAgentRef(self: *Agent) AgentRef {
         return AgentRef.fromPtr(self);
+    }
+
+    inline fn portStorage(self: *Agent) []Value {
+        return &self.storage;
+    }
+
+    /// Use the registered arity when traversing an agent's auxiliary ports.
+    pub inline fn ports(self: *Agent, arity: Arity) []Value {
+        return self.portStorage()[0..arity];
+    }
+
+    /// The caller knows the index from the compiled rule or builtin.
+    pub inline fn port(self: *Agent, index: usize) *Value {
+        return &self.portStorage()[index];
     }
 };
 

@@ -135,15 +135,15 @@ pub fn execInstructions(
     for (instrs) |instruction| {
         switch (instruction.tag) {
             .mk_agent => |id| {
-                const ag = try c.local_ctx.allocOneAgent();
-                ag.* = .{ .id = id };
+                const ag = try c.createAgent(id);
                 c.registers[instruction.operand1] = .{ .agent = AgentRef.fromPtr(ag) };
             },
             .mk_agent_ref => |agent_ref| {
                 c.registers[instruction.operand1] = .{ .agent = agent_ref };
             },
             .put_into_port => |port_idx| {
-                c.registers[instruction.operand2].agent.asPtr().ports[port_idx] = c.registers[instruction.operand1];
+                const agent = c.registers[instruction.operand2].agent.asPtr();
+                agent.port(port_idx).* = c.registers[instruction.operand1];
             },
             .push => {
                 const eq = EquationUnnormalized{
@@ -153,39 +153,12 @@ pub fn execInstructions(
                 try c.local_ctx.pushEquation(eq);
             },
             .mk_name => {
-                const name = try c.local_ctx.allocOneName();
-                name.* = .empty;
+                const name = try c.createEmptyName();
                 c.registers[instruction.operand1] = .{ .name = name };
             },
             .load_arguments => {
-                var idx: u16 = 0;
-                if (_lagent.isNum()) {
-                    c.registers[idx] = .{ .agent = _lagent };
-                    idx += 1;
-                } else {
-                    const lagent = _lagent.asPtr();
-                    const larity = c.runtime.agent_arities.arityOf(lagent.id);
-                    for (0..larity) |port_idx| {
-                        c.registers[idx] = lagent.ports[port_idx];
-                        idx += 1;
-                    }
-                }
-                if (_ragent.isNum()) {
-                    c.registers[idx] = .{ .agent = _ragent };
-                    idx += 1;
-                } else {
-                    const ragent = _ragent.asPtr();
-                    if (!wildcarded) {
-                        const rarity = c.runtime.agent_arities.arityOf(ragent.id);
-                        for (0..rarity) |port_idx| {
-                            c.registers[idx] = ragent.ports[port_idx];
-                            idx += 1;
-                        }
-                    } else {
-                        c.registers[idx] = .{ .agent = AgentRef.fromPtr(ragent) };
-                        idx += 1;
-                    }
-                }
+                const offset = c.loadArguments(&c.registers, _lagent, false);
+                _ = c.loadArguments(c.registers[offset..], _ragent, wildcarded);
             },
             .assert_num => {
                 const val = c.registers[instruction.operand1];
@@ -193,6 +166,18 @@ pub fn execInstructions(
             },
         }
     }
+}
+
+fn loadArguments(c: *Core, registers: []Value, ref: AgentRef, wildcard: bool) usize {
+    if (wildcard or ref.isNum()) {
+        registers[0] = .{ .agent = ref };
+        return 1;
+    }
+
+    const agent = ref.asPtr();
+    const arity = c.runtime.agent_arities.arityOf(agent.id);
+    @memcpy(registers[0..arity], agent.ports(arity));
+    return arity;
 }
 
 pub fn eval(c: *Core) !void {

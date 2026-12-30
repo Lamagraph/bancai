@@ -118,23 +118,20 @@ pub fn unbuiltin(c: *Core, self: AgentRef, other: AgentRef) BuiltinAgentError!vo
 
 /// Module of functions used by the builtin eraser
 pub const Eraser = struct {
-    fn createEraser(c: *Core) !*Agent {
-        return c.createAgent(BuiltinNameMap.get("Eraser").?);
-    }
-
     pub fn erase(c: *Core, agent: *Agent) std.mem.Allocator.Error!void {
         defer c.local_ctx.freeOneAgent(agent);
         // This unwrap may fail in case of (w, F(w)) net on "free w;"
         const ag_arity = c.runtime.agent_arities.arityOf(agent.id);
-        for (0..ag_arity) |idx| {
-            try eraseValue(c, agent.ports[idx]);
+
+        for (agent.ports(ag_arity)) |port| {
+            try eraseValue(c, port);
         }
     }
 
     pub fn eraseValue(c: *Core, val: Value) std.mem.Allocator.Error!void {
         switch (val) {
             .name => |name| {
-                const eraser_agent = try createEraser(c);
+                const eraser_agent = try c.createAgent(BuiltinNameMap.get("Eraser").?);
                 const eq = Link.link(c.local_ctx.name_heap, .{ .name = name }, .{ .agent = AgentRef.fromPtr(eraser_agent) }) orelse return;
 
                 c.local_ctx.freeOneAgent(eraser_agent);
@@ -162,99 +159,94 @@ pub fn eraser(c: *Core, self: AgentRef, other: AgentRef) BuiltinAgentError!void 
 const copying_duplicator = struct {
     const CopyContext = struct {
         c: *Core,
-        duplicator_arity: Agent.Arity,
         duplicator_id: Agent.Id,
         names_map: *std.AutoHashMap(*Name, DuplicatingName),
-        arena: std.mem.Allocator,
     };
 
     pub const DuplicatingName = union(enum) {
-        /// A name appearing twice inside the same subnet:
-        /// (w, F(w))
-        inner: struct { next_name: ?*Name },
-        /// A name that connects two agents with their auxillary ports.
+        /// The first endpoint leaves the copied name for the second one.
+        inner: ?*Name,
+        /// A wire leaving the subnet needs a duplicator on the boundary.
         outer: struct {
             original_port: *Value,
             dup_agent: *Agent,
         },
+
+        fn copyName(self: *DuplicatingName, c: *Core, port_idx: usize) !*Name {
+            switch (self.*) {
+                .inner => |pending| {
+                    if (pending) |name| {
+                        self.inner = null;
+                        return name;
+                    }
+
+                    const name = try c.createEmptyName();
+                    self.inner = name;
+                    return name;
+                },
+                .outer => |outer| {
+                    const name = try c.createEmptyName();
+                    outer.dup_agent.port(port_idx).* = .{ .name = name };
+                    return name;
+                },
+            }
+        }
     };
 
-    pub fn makeCopy(ctx: *const CopyContext, port_idx: usize, agent_ref: AgentRef) !AgentRef {
+    pub fn makeCopy(
+        ctx: *const CopyContext,
+        port_idx: usize,
+        agent_ref: AgentRef,
+    ) !AgentRef {
         if (agent_ref.isNum()) return agent_ref;
+
         const agent = agent_ref.asPtr();
-        const ag_copy = try ctx.c.createAgent(agent.id);
         const ag_arity = ctx.c.runtime.agent_arities.arityOf(agent.id);
-        for (0..ag_arity) |idx| {
-            const port = agent.ports[idx];
-            switch (port) {
-                .name => |connected_name| {
-                    const stored_ptr = ctx.names_map.getPtr(connected_name).?;
-                    switch (stored_ptr.*) {
-                        .inner => |inner| {
-                            if (inner.next_name) |next_name| {
-                                stored_ptr.inner.next_name = null;
-                                ag_copy.ports[idx] = .{ .name = next_name };
-                            } else {
-                                const next_name = try ctx.c.createEmptyName();
-                                stored_ptr.inner.next_name = next_name;
-                                ag_copy.ports[idx] = .{ .name = next_name };
-                            }
-                        },
-                        .outer => |outer| {
-                            const name = try ctx.c.createEmptyName();
-                            ag_copy.ports[idx] = .{ .name = name };
-                            outer.dup_agent.ports[port_idx] = .{ .name = name };
-                        },
-                    }
+        const ag_copy = try ctx.c.createAgent(agent.id);
+
+        for (agent.ports(ag_arity), ag_copy.ports(ag_arity)) |port, *copy_port| {
+            copy_port.* = switch (port) {
+                .name => |name| blk: {
+                    const wire = ctx.names_map.getPtr(name).?;
+                    break :blk .{ .name = try wire.copyName(ctx.c, port_idx) };
                 },
-                .agent => |connected_agent| {
-                    ag_copy.ports[idx] = Value{ .agent = try makeCopy(ctx, port_idx, connected_agent) };
-                },
-            }
+                .agent => |ref| .{ .agent = try makeCopy(ctx, port_idx, ref) },
+            };
         }
+
         return AgentRef.fromPtr(ag_copy);
     }
-    pub fn copyNames(ctx: *const CopyContext, agent_ref: AgentRef) !AgentRef {
-        if (agent_ref.isNum()) return agent_ref;
+
+    pub fn prepareNames(ctx: *const CopyContext, agent_ref: AgentRef) !void {
+        if (agent_ref.isNum()) return;
+
         const agent = agent_ref.asPtr();
         const ag_arity = ctx.c.runtime.agent_arities.arityOf(agent.id);
-        for (0..ag_arity) |idx| {
-            const port = agent.ports[idx];
-            port_switch: switch (port) {
-                .name => |connected_name| {
-                    // This means that after copyNames, there are no names that do not have null ports.
-                    const resolved = (Value{ .name = connected_name }).resolve(ctx.c.local_ctx.name_heap);
-                    if (resolved != .name) {
-                        agent.ports[idx] = resolved;
-                        continue :port_switch resolved;
-                    } else {
-                        const traversed = resolved.name;
-                        agent.ports[idx] = Value{ .name = traversed };
-                        if (ctx.names_map.getPtr(traversed)) |duplicating_name| {
-                            if (duplicating_name.* == .outer) {
-                                ctx.c.local_ctx.freeOneAgent(duplicating_name.outer.dup_agent);
-                            }
-                            duplicating_name.* = .{
-                                .inner = .{
-                                    .next_name = null,
-                                },
-                            };
-                        } else {
-                            try ctx.names_map.put(traversed, .{
-                                .outer = .{
-                                    .original_port = &agent.ports[idx],
-                                    .dup_agent = try ctx.c.createAgent(ctx.duplicator_id),
-                                },
-                            });
+
+        for (agent.ports(ag_arity)) |*port| {
+            port.* = port.*.resolve(ctx.c.local_ctx.name_heap);
+
+            switch (port.*) {
+                .agent => |connected_agent| try prepareNames(ctx, connected_agent),
+                .name => |name| {
+                    if (ctx.names_map.getPtr(name)) |duplicating_name| {
+                        if (duplicating_name.* == .outer) {
+                            const dup = duplicating_name.outer.dup_agent;
+                            ctx.c.local_ctx.freeOneAgent(dup);
                         }
+
+                        duplicating_name.* = .{ .inner = null };
+                    } else {
+                        try ctx.names_map.put(name, .{
+                            .outer = .{
+                                .original_port = port,
+                                .dup_agent = try ctx.c.createAgent(ctx.duplicator_id),
+                            },
+                        });
                     }
-                },
-                .agent => |connected_agent| {
-                    agent.ports[idx] = Value{ .agent = try copyNames(ctx, connected_agent) };
                 },
             }
         }
-        return AgentRef.fromPtr(agent);
     }
 };
 
@@ -263,12 +255,15 @@ pub fn dupCopy(c: *Core, _self: AgentRef, agent_ref: AgentRef) BuiltinAgentError
     defer c.local_ctx.freeOneAgent(self);
 
     const arity = c.runtime.agent_arities.arityOf(self.id);
+
     if (agent_ref.isNum()) {
         const value = Value{ .agent = agent_ref };
-        for (self.ports[1..arity]) |port| {
+
+        for (self.ports(arity)[1..]) |port| {
             try c.local_ctx.pushUrgent(.{ .lhs = port, .rhs = value });
         }
-        return c.local_ctx.pushUrgent(.{ .lhs = self.ports[0], .rhs = value });
+
+        return c.local_ctx.pushUrgent(.{ .lhs = self.port(0).*, .rhs = value });
     }
 
     var arena = std.heap.ArenaAllocator.init(c.runtime.gpa);
@@ -279,19 +274,17 @@ pub fn dupCopy(c: *Core, _self: AgentRef, agent_ref: AgentRef) BuiltinAgentError
     defer names_map.deinit();
 
     const ctx: copying_duplicator.CopyContext = .{
-        .arena = allocator,
         .c = c,
-        .duplicator_arity = arity,
         .duplicator_id = self.id,
         .names_map = &names_map,
     };
 
-    _ = try copying_duplicator.copyNames(&ctx, agent_ref);
+    try copying_duplicator.prepareNames(&ctx, agent_ref);
 
     for (1..arity) |port_idx| {
         const copy = try copying_duplicator.makeCopy(&ctx, port_idx, agent_ref);
         try c.local_ctx.pushUrgent(EquationUnnormalized{
-            .lhs = self.ports[port_idx],
+            .lhs = self.port(port_idx).*,
             .rhs = Value{ .agent = copy },
         });
     }
@@ -303,17 +296,16 @@ pub fn dupCopy(c: *Core, _self: AgentRef, agent_ref: AgentRef) BuiltinAgentError
         const self_name = entry.key_ptr.*;
         const new_self_name = try c.createEmptyName();
         outer.original_port.name = new_self_name;
-        outer.dup_agent.ports[0] = .{ .name = new_self_name };
+        outer.dup_agent.port(0).* = .{ .name = new_self_name };
         try c.local_ctx.pushUrgent(.{
             .lhs = .{ .name = self_name },
             .rhs = .{ .agent = AgentRef.fromPtr(outer.dup_agent) },
         });
     }
 
-    // Publish the original last: once pushed, another core may consume `ag` while
-    // it is still being copied or rewired.
+    // Publish the original last: another core can consume it immediately.
     try c.local_ctx.pushUrgent(EquationUnnormalized{
-        .lhs = self.ports[0],
+        .lhs = self.port(0).*,
         .rhs = Value{ .agent = agent_ref },
     });
 }
@@ -329,13 +321,8 @@ pub fn tuple(c: *Core, _self: AgentRef, _other: AgentRef) BuiltinAgentError!void
     defer c.local_ctx.freeOneAgent(other);
     const arity = c.runtime.agent_arities.arityOf(id);
 
-    for (0..arity) |port_idx| {
-        const eq = EquationUnnormalized{
-            .lhs = self.ports[port_idx],
-            .rhs = other.ports[port_idx],
-        };
-
-        try c.local_ctx.pushEquation(eq);
+    for (self.ports(arity), other.ports(arity)) |lhs, rhs| {
+        try c.local_ctx.pushEquation(.{ .lhs = lhs, .rhs = rhs });
     }
 }
 
@@ -373,7 +360,7 @@ pub fn number(c: *Core, self: AgentRef, _other: AgentRef) BuiltinAgentError!void
         }
     }.getSecondValue;
 
-    const sv = getSecondValue(&other.ports[1], c) orelse {
+    const sv = getSecondValue(other.port(1), c) orelse {
         // We switch places: self with secondary argument port. But we do need to use a reversed
         // agent, because of div and sub.
 
@@ -383,8 +370,8 @@ pub fn number(c: *Core, self: AgentRef, _other: AgentRef) BuiltinAgentError!void
             other.id -= rev_diff;
         }
 
-        const port = other.ports[1];
-        other.ports[1] = .{ .agent = self };
+        const port = other.port(1).*;
+        other.port(1).* = .{ .agent = self };
         const eq = EquationUnnormalized{
             .lhs = .{ .agent = AgentRef.fromPtr(other) },
             .rhs = port,
@@ -407,7 +394,7 @@ pub fn number(c: *Core, self: AgentRef, _other: AgentRef) BuiltinAgentError!void
     };
 
     const eq = EquationUnnormalized{
-        .lhs = other.ports[0],
+        .lhs = other.port(0).*,
         .rhs = .{ .agent = AgentRef.fromSpec(ret) },
     };
     try c.local_ctx.pushUrgent(eq);
@@ -423,7 +410,7 @@ pub fn make_random_list(c: *Core, _self: AgentRef, other: AgentRef) BuiltinAgent
         .float => return BuiltinAgentError.BadSecondaryArgument,
     };
 
-    defer c.local_ctx.agent_heap.freeOne(self);
+    defer c.local_ctx.freeOneAgent(self);
 
     var prng: std.Random.DefaultPrng = .init(blk: {
         var buffer: [8]u8 = undefined;
@@ -435,7 +422,8 @@ pub fn make_random_list(c: *Core, _self: AgentRef, other: AgentRef) BuiltinAgent
     const lst = blk: {
         if (num > 0) {
             const ag = try c.createAgent(BuiltinNameMap.get("Cons").?);
-            ag.ports[0] = Value{ .agent = AgentRef.fromSpec(Special{ .integer = rand.intRangeAtMost(i32, -10000, 10000) }) };
+            const value = rand.intRangeAtMost(i32, -10000, 10000);
+            ag.port(0).* = .{ .agent = AgentRef.fromSpec(.{ .integer = value }) };
             break :blk ag;
         } else {
             break :blk try c.createAgent(BuiltinNameMap.get("Nil").?);
@@ -445,18 +433,20 @@ pub fn make_random_list(c: *Core, _self: AgentRef, other: AgentRef) BuiltinAgent
     var node = lst;
 
     for (1..@as(usize, @intCast(@max(num, 1)))) |_| {
-        var new_node = try c.createAgent(BuiltinNameMap.get("Cons").?);
-        new_node.ports[0] = Value{ .agent = AgentRef.fromSpec(Special{ .integer = rand.intRangeAtMost(i32, -10000, 10000) }) };
-        node.ports[1] = Value{ .agent = AgentRef.fromPtr(new_node) };
+        const new_node = try c.createAgent(BuiltinNameMap.get("Cons").?);
+        const value = rand.intRangeAtMost(i32, -10000, 10000);
+        new_node.port(0).* = .{ .agent = AgentRef.fromSpec(.{ .integer = value }) };
+        node.port(1).* = Value{ .agent = AgentRef.fromPtr(new_node) };
         node = new_node;
     }
 
     if (num > 0) {
-        node.ports[1] = Value{ .agent = AgentRef.fromPtr(try c.createAgent(BuiltinNameMap.get("Nil").?)) };
+        const nil = try c.createAgent(BuiltinNameMap.get("Nil").?);
+        node.port(1).* = .{ .agent = AgentRef.fromPtr(nil) };
     }
 
     const eq = EquationUnnormalized{
-        .lhs = self.ports[0],
+        .lhs = self.port(0).*,
         .rhs = Value{ .agent = AgentRef.fromPtr(lst) },
     };
     try c.local_ctx.pushEquation(eq);

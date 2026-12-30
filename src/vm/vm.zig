@@ -139,25 +139,17 @@ fn objToValueAgent(self: *Self, obj: AST.Object) anyerror!Value {
     const portlist = obj.portlist.?;
     const agent_id = try self.runtime.agent_id_map.get(obj.name);
     const arity = try self.runtime.agent_arities.get(agent_id, portlist.len);
-    const agent = try self.global_ctx.agent_heap.allocOne();
+    const agent = try self.main_core.createAgent(agent_id);
 
-    agent.* = .{ .id = agent_id };
-    {
-        var idx: u8 = 0;
-        while (idx < arity) : (idx += 1) {
-            // Temporary names are needed
-            agent.ports[idx] = try self.objToValue(portlist[idx].val);
-        }
+    for (agent.ports(arity), portlist) |*port, node| {
+        port.* = try self.objToValue(node.val);
     }
 
-    const agent_ref = AgentRef.fromPtr(agent);
-    return Value{ .agent = agent_ref };
+    return .{ .agent = agent.asAgentRef() };
 }
 
 fn objToValueName(self: *Self, obj: AST.Object) !Value {
-    const name = try self.global_ctx.name_heap.allocOne();
-
-    name.* = .empty;
+    const name = try self.main_core.createEmptyName();
     try self.runtime.associated_names.put(obj.name, name);
 
     return .{ .name = name };
@@ -179,7 +171,7 @@ fn objToValue(
     if (self.runtime.associated_names.getPtr(obj.name)) |maybe_name| {
         if (maybe_name.*) |name| {
             maybe_name.* = null;
-            return (Value{ .name = name }).resolve(self.global_ctx.name_heap);
+            return (Value{ .name = name }).resolve(self.main_core.local_ctx.name_heap);
         } else {
             // Implicitly reusing
         }
