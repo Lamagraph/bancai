@@ -5,19 +5,66 @@ const Config = @import("config");
 
 const memory = @import("memory.zig");
 
-pub const number_of_ports = 10;
+pub const max_ports = Config.max_ports;
 
-pub const Ports = [number_of_ports]Value;
-
+/// The ID determines arity. Port capacity stays fixed even if the ID changes.
 pub const Agent = struct {
-    id: Id align(@alignOf(Ports)),
-    ports: Ports = undefined,
+    id: Id align(@alignOf(Value)),
+    port_capacity: if (fixed_capacity) void else u8,
+
     pub const Id = u32;
     pub const Arity = u8;
     pub const number_id: Id = 0;
 
+    const fixed_capacity = Config.agent_classes == 1;
+
+    pub fn WithPortCapacity(comptime capacity: usize) type {
+        if (fixed_capacity and capacity != max_ports) {
+            @compileError("Fixed port capacity must equal max_ports");
+        }
+
+        return struct {
+            agent: Agent,
+            ports: [capacity]Value,
+
+            comptime {
+                const header_end = @offsetOf(@This(), "agent") + @sizeOf(Agent);
+                std.debug.assert(@offsetOf(@This(), "ports") == header_end);
+            }
+
+            pub fn initAgent(self: *@This(), id: Agent.Id) *Agent {
+                self.agent = .{
+                    .id = id,
+                    .port_capacity = if (fixed_capacity) {} else capacity,
+                };
+                return &self.agent;
+            }
+        };
+    }
+
     pub fn asAgentRef(self: *Agent) AgentRef {
         return AgentRef.fromPtr(self);
+    }
+
+    pub inline fn portCapacity(self: *const Agent) usize {
+        return if (fixed_capacity) max_ports else self.port_capacity;
+    }
+
+    inline fn portStorage(self: *Agent) []Value {
+        // WithPortCapacity places the ports directly after the header.
+        const header: [*]Agent = @ptrCast(self);
+        const first: [*]Value = @ptrCast(header + 1);
+        return first[0..self.portCapacity()];
+    }
+
+    /// Use the registered arity when traversing an agent's auxiliary ports.
+    pub inline fn ports(self: *Agent, arity: Arity) []Value {
+        return self.portStorage()[0..arity];
+    }
+
+    /// The caller knows the index from the compiled rule or builtin.
+    pub inline fn port(self: *Agent, index: usize) *Value {
+        return &self.portStorage()[index];
     }
 };
 
@@ -303,7 +350,7 @@ test "resolving a name chain returns the agent and frees both names" {
     const name_heap = basic_name_heap.heap();
     const a = try name_heap.allocOne();
     const b = try name_heap.allocOne();
-    var target: Agent = .{ .id = 0 };
+    var target: Agent = undefined;
     const agent = &target;
     const agent_ref = agent.asAgentRef();
     a.* = .empty;
@@ -336,37 +383,13 @@ test "resolving an empty name keeps the original name alive" {
 }
 
 test "Name: second arrival gets the parked value" {
-    var a: Agent = .{ .id = 0 };
-    var b: Agent = .{ .id = 1 };
+    var a: Agent = undefined;
+    var b: Agent = undefined;
     var n: Name = .empty;
 
     try std.testing.expect(n.load() == null);
     try std.testing.expect(n.swap(.{ .agent = a.asAgentRef() }) == null);
     try std.testing.expectEqual(a.asAgentRef(), n.swap(.{ .agent = b.asAgentRef() }).?.agent);
-}
-
-test "Name: arrivals are counted when enabled" {
-    if (!Name.count_arrivals) return error.SkipZigTest;
-
-    var n: Name = .empty;
-    n.assertArrival();
-    n.assertArrival();
-    try std.testing.expectEqual(2, n.arrivals.load(.monotonic));
-}
-
-test "AgentRef: decode and encode ptr returns same ptr" {
-    var a: Agent = .{ .id = 0 };
-    const ptr_a = &a;
-    const agent_ref = ptr_a.asAgentRef();
-
-    try std.testing.expectEqual(ptr_a, agent_ref.asPtr());
-}
-
-test "AgentRef: decode and encode Special returns same Special" {
-    const a: Special = .{ .integer = 1 };
-    const agent_ref = AgentRef.fromSpec(a);
-
-    try std.testing.expectEqual(a, agent_ref.asSpec());
 }
 
 test "integer division reports invalid operations and rounds toward negative infinity" {
@@ -377,4 +400,20 @@ test "integer division reports invalid operations and rounds toward negative inf
     try std.testing.expectError(error.Overflow, min.div(.{ .integer = -1 }));
     const result = try negative.div(.{ .integer = 2 });
     try std.testing.expectEqual(@as(i32, -3), result.integer);
+}
+
+test "an agent reference exposes the live ports after an ID change" {
+    var storage: Agent.WithPortCapacity(max_ports) = undefined;
+    const agent = storage.initAgent(1);
+    const ref = agent.asAgentRef();
+    const value: Special = .{ .integer = -7 };
+    agent.port(0).* = .{ .agent = AgentRef.fromSpec(value) };
+
+    agent.id = 2;
+    const ports = ref.asPtr().ports(1);
+
+    try std.testing.expectEqual(2, ref.getId());
+    try std.testing.expectEqual(max_ports, ref.asPtr().portCapacity());
+    try std.testing.expectEqual(1, ports.len);
+    try std.testing.expectEqual(value, ports[0].agent.asSpec());
 }

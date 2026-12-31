@@ -4,9 +4,6 @@ const Memory = @import("../memory.zig");
 const Heap = Memory.Heap;
 const Usage = Memory.Usage;
 const BuildConfig = @import("config");
-const Types = @import("../types.zig");
-const AgentCount = Memory.AgentCount;
-const max_agent_structure_ids = Memory.max_agent_structure_ids;
 
 pub fn BasicHeap(comptime T: type) type {
     return struct {
@@ -31,6 +28,7 @@ pub fn BasicHeap(comptime T: type) type {
         pub fn init(gpa: std.mem.Allocator, capacity: usize) !Self {
             const entries = try gpa.alloc(Entry, capacity);
             @memset(entries, .free);
+
             return .{
                 .entries = entries,
                 .capacity = capacity,
@@ -48,7 +46,6 @@ pub fn BasicHeap(comptime T: type) type {
             .allocOne = allocOne,
             .freeOne = freeOne,
             .getUsage = getUsage,
-            .getAgentStructure = if (T == Types.Agent) getAgentStructure else null,
         };
 
         pub fn heap(self: *Self) Heap(T) {
@@ -75,6 +72,8 @@ pub fn BasicHeap(comptime T: type) type {
         }
 
         fn findFree(self: *Self) ?usize {
+            if (self.free_count == 0) return null;
+
             for (self.free_idx..self.capacity) |idx|
                 if (self.entries[idx] == .free) return idx;
 
@@ -102,7 +101,7 @@ pub fn BasicHeap(comptime T: type) type {
             if (BuildConfig.debug_printing.print_memory_usage) {
                 const self: *Self = @ptrCast(@alignCast(ctx));
                 const used = self.entries.len - self.free_count;
-                defer self.peak = 0;
+                defer self.peak = used;
 
                 return .{
                     .used = used,
@@ -114,37 +113,25 @@ pub fn BasicHeap(comptime T: type) type {
             }
         }
 
-        fn getAgentStructure(ctx: *anyopaque, agent_structure: []AgentCount) u32 {
-            const self: *Self = @ptrCast(@alignCast(ctx));
-
-            if (T != Types.Agent) {
-                @compileError("Only works for agent heaps");
-            }
-
-            var agent_structure_list: [max_agent_structure_ids]usize = undefined;
-
-            @memset(&agent_structure_list, 0);
-
-            for (self.entries) |entry| {
-                switch (entry) {
-                    .item => |agent| agent_structure_list[agent.id] += 1,
-                    .free => {},
-                }
-            }
-
-            var id_idx: u32 = 0;
-
-            for (0..max_agent_structure_ids) |agent_id| {
-                if (agent_structure_list[agent_id] != 0) {
-                    agent_structure[id_idx] = .{
-                        .cnt = agent_structure_list[agent_id],
-                        .id = @intCast(agent_id),
-                    };
-                    id_idx += 1;
-                }
-            }
-
-            return id_idx;
+        /// The iterator and its results borrow the heap. Keep it unchanged
+        /// until the traversal finishes.
+        pub fn occupied(self: *const Self) Iterator {
+            return .{ .remaining = self.entries };
         }
+
+        pub const Iterator = struct {
+            remaining: []const Entry,
+
+            pub fn next(self: *Iterator) ?*const T {
+                while (self.remaining.len > 0) {
+                    const entry = &self.remaining[0];
+                    self.remaining = self.remaining[1..];
+
+                    if (entry.* == .item) return &entry.item;
+                }
+
+                return null;
+            }
+        };
     };
 }

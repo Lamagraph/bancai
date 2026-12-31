@@ -12,7 +12,7 @@ pub fn StealableCache(
 
     return struct {
         const Self = @This();
-        const Entry = @import("entry.zig").Entry(T);
+        const Entry = @import("../entry.zig").Entry(T);
         const Block = @import("block.zig").Block(T);
         const LockMode = enum { wait, try_once };
 
@@ -130,7 +130,7 @@ pub fn StealableCache(
     };
 }
 
-const TestEntry = @import("entry.zig").Entry(u8);
+const TestEntry = @import("../entry.zig").Entry(u8);
 const TestBlock = @import("block.zig").Block(u8);
 
 fn expectBlock(entries: []const TestEntry, block: TestBlock) !void {

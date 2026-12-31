@@ -18,22 +18,19 @@ after it.
 
 ## RUNTIME OPTIONS
 
-Agents and names have separate heaps. For example, `-m 4096` reserves
-4096 entries in each heap. Both heaps share one optional byte limit.
-
 | Option | Default | Description |
 |---|---|---|
 | `-t N`, `--threads N` | `1` | Number of threads, from 1 to 64 |
-| `-m N`, `--initial-heap-entries N` | `2048` growing, `1024` fixed | Initial entries per heap. Fixed heaps keep this capacity. |
-| `--max-heap-size SIZE` | Unlimited | Combined byte limit for both heaps' entry arrays |
-| `--blocks-per-region N` | `-m` entries | Maximum blocks per new work-stealing region |
+| `-m N`, `--initial-heap-entries N` | `2048` | Reserve N agents and N names. |
+| `--max-heap-size SIZE` | Unlimited | Combined byte limit for all entry arrays |
+| `--blocks-per-region N` | `-m` entries | Maximum blocks per new region in heaps that grow |
 
 `--max-heap-size` takes a whole number of bytes, optionally followed by
 `K` (1024 bytes) or `M` (1,048,576 bytes). For example, `64M` and `65536K`
 set the same limit. Entry and block counts take plain integers.
 
-Only work-stealing heaps use `--blocks-per-region`.
-The build option `-Dblock_size` sets the number of entries per full block.
+`growing` uses blocks of 64 entries. For `work_stealing`, `-Dblock_size`
+sets the number of entries per full block.
 Without `--blocks-per-region`, the growth step defaults to `-m` entries without
 rounding to a whole number of blocks.
 
@@ -68,25 +65,24 @@ equations and free memory blocks on other workers.
 
 | Mode | Heap layout |
 |---|---|
-| `work_stealing` (default) | Each worker has a `PrivateCache` and a `StealableCache` backed by a shared `GlobalPool`. |
-| `shared` | All workers share one fixed-size heap per value type. |
+| `work_stealing` (default) | Each agent class and the name heap have a shared `GlobalPool` and two caches per worker. |
+| `shared` | All workers share one heap per agent class and one name heap. |
 
-In `shared` mode, `SharedHeap` uses `LockedHeap` to serialize allocations
-and frees. Each heap has its own mutex. `-Dheap` selects the underlying
-storage.
+`-Dheap` selects the storage for single-threaded runs and for `shared`.
+In `shared` mode, each heap has its own lock. Parallel runs with
+`work_stealing` ignore `-Dheap`.
 
 | Build option | Shared heap | Allocation |
 |---|---|---|
 | `-Dheap=objpool` (default) | `LockedHeap` + `ObjPool` | Take the first entry from a free list. |
 | `-Dheap=basic` | `LockedHeap` + `BasicHeap` | Scan for a free entry. |
-
-Single-threaded runs use the same `-Dheap` setting without `LockedHeap`.
+| `-Dheap=growing` | `LockedHeap` + `GrowingHeap` | Grow on demand without stealing. |
 
 The following options apply only to work-stealing heaps.
 
 | Option | Default | Description |
 |---|---|---|
-| `-Dblock_size=N` | `8` | Entries per full block (minimum 1) |
+| `-Dblock_size=N` | `64` | Entries per full block (minimum 1) |
 | `-Dprivate_capacity=N` | `2` | Full blocks per private cache |
 | `-Dstealable_capacity=N` | `16` | Block slots exposed to peers per stealable cache |
 | `-Dsteal_attempts=N` | Half the threads, rounded down | Peers checked before requesting a block from the global pool |
@@ -102,21 +98,17 @@ core. Profiling with `-Dbenchmark` or `-Dprint-memory-usage` requires `-t 1`.
 
 ## LIMITS
 
-Each work-stealing heap must hold all private caches at startup.
-
-```text
-min_initial_entries = threads * (block_size * (private_capacity + 1) - 1)
-```
-
-The defaults reserve 23 entries per worker in each heap. With four workers,
-`-m` must be at least 92.
+In work-stealing mode, the name heap and each [agent class](MEMORY.md)
+prefill private caches when their reserve covers every worker. With the
+default cache size of 191 entries and four workers, names start in the
+global pool for `-m 763` and in private caches for `-m 764`.
 
 `--blocks-per-region` must be positive when set. The product of the block count
-and `block_size` must fit in `usize`. Starting with `-m 0` requires
-`-Dprivate_capacity=0`, `-Dblock_size=1` and an explicit `--blocks-per-region`.
+and `block_size` must fit in `usize`. Starting with `-m 0` requires an explicit
+`--blocks-per-region` for `growing` and `work_stealing`.
 
-`--max-heap-size` applies in all modes and must cover both initial
-arrays. Entry sizes depend on the heap implementation and build settings.
+`--max-heap-size` applies in all modes and must cover all initial
+entry arrays. Entry sizes depend on the heap implementation and build settings.
 The limit includes free entries, and excludes metadata and equation queues.
 If the remaining budget cannot cover the full growth step, the heap can
 still grow by a smaller number of entries.
@@ -141,8 +133,8 @@ Use shared heaps backed by `ObjPool` and keep worker-local queues.
 zig build run -Dmulti_heap=shared -Dheap=objpool -- -t 4 -f tests/sorting.in
 ```
 
-Start each heap with 4096 entries and grow by up to 128 blocks at a time
-(1024 entries at the default block size).
+Reserve 4096 agents and 4096 names and grow by up to 128 blocks at a time
+(8192 entries at the default block size).
 
 ```sh
 zig build run -- -t 8 --initial-heap-entries 4096 --blocks-per-region 128 \

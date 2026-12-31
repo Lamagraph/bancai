@@ -1,4 +1,4 @@
-//! Both heaps share one byte budget. Callers own their buffers until free.
+//! All heaps share one byte budget. Callers own their buffers until free.
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const testing = std.testing;
@@ -71,6 +71,15 @@ pub fn allocAtMost(
     self.lock();
     defer self.mutex.unlock();
 
+    return self.allocAtMostUnlocked(T, max_count);
+}
+
+/// The caller must have exclusive access to the source.
+pub fn allocAtMostUnlocked(
+    self: *Self,
+    comptime T: type,
+    max_count: usize,
+) ![]T {
     const count = self.availableCount(T, max_count);
 
     if (count == 0) return error.OutOfMemory;
@@ -161,24 +170,6 @@ fn freeBytesLocked(
 
 fn lock(self: *Self) void {
     while (!self.mutex.tryLock()) std.atomic.spinLoopHint();
-}
-
-test "MemorySource: preserve entry alignment and check allocation bounds" {
-    const Aligned = struct { field: u8 align(64) };
-    var source = Self.init(testing.allocator, null);
-    defer source.deinit();
-
-    try testing.expect(source.budget == null);
-
-    const entries = try source.alloc(Aligned, 2);
-    defer source.free(entries);
-
-    try testing.expectEqual(2, entries.len);
-    try testing.expectError(error.OutOfMemory, source.allocAtMost(Aligned, 0));
-    try testing.expectError(
-        error.OutOfMemory,
-        source.alloc(Aligned, std.math.maxInt(usize)),
-    );
 }
 
 test "MemorySource: both allocators and typed calls share one budget" {

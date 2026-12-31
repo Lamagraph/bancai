@@ -13,8 +13,6 @@ const Runtime = @import("shared_runtime");
 
 const Types = Runtime.Types;
 
-const Builtin = @import("vm").Builtin;
-
 const Config = @import("config");
 
 const Compilation = @import("compilation.zig");
@@ -222,8 +220,6 @@ pub fn compileUnary(
 /// If an operation expects a number, this function can help assert that it is there and get the result. Otherwise,
 /// just a normal compilation.
 pub fn tryAssertNumber(ctx: *Context, expr_node: *const AST.Node(AST.Expression)) !CompileResult {
-    const number_id = comptime Builtin.BuiltinNameMap.get(AST.number_special_ident).?;
-
     const expr = expr_node.val;
     switch (expr) {
         .atom => |atom| {
@@ -239,8 +235,9 @@ pub fn tryAssertNumber(ctx: *Context, expr_node: *const AST.Node(AST.Expression)
                 const port = ctx.port_info.get(atom.val.name);
 
                 if (!port.?.is_num_name_port) {
-                    try ctx.putInstruction(.assert_id(port_reg.result, number_id));
+                    try ctx.putInstruction(.assert_id(port_reg.result, Agent.number_id));
                 }
+
                 const res_id = ctx.scope.getFree();
                 try ctx.putInstruction(.get_special(port_reg.result, res_id));
 
@@ -314,6 +311,9 @@ pub fn compile(
     errdefer context.deinit();
 
     const res = try compileCondition(&context, expr_node);
+
+    if (context.scope.free_idx > Scope.register_count) return error.TooManyRegisters;
+
     try context.putInstruction(.get_result(res.result));
 
     if (Config.debug_printing.print_compiled_instructions) {

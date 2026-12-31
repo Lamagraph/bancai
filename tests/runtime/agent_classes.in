@@ -1,0 +1,18 @@
+// Create every arity in a rule, copy the graph and erase the other copy.
+Pack(r) >< Start() =>
+    r ~ Ten(
+        Zero(),
+        One(1),
+        Two(1, 2),
+        Three(1, 2, 3),
+        Four(1, 2, 3, 4),
+        Five(1, 2, 3, 4, 5),
+        Six(1, 2, 3, 4, 5, 6),
+        Seven(1, 2, 3, 4, 5, 6, 7),
+        Eight(1, 2, 3, 4, 5, 6, 7, 8),
+        Nine(1, 2, 3, 4, 5, 6, 7, 8, 9)
+    );
+
+Pack(tree) ~ Start();
+Dup(copy, Eraser()) ~ tree;
+copy;

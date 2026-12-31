@@ -48,8 +48,10 @@ fn evalCondition(c: *Core, lagent: AgentRef, ragent: AgentRef, instructions: []C
 
                     const owner = _owner.asPtr();
                     const idx = port.idx orelse break :val .{ .agent = owner };
-                    owner.ports[idx] = owner.ports[idx].resolve(c.local_ctx.name_heap);
-                    switch (owner.ports[idx]) {
+                    const value = owner.port(idx);
+                    value.* = value.resolve(c.local_ctx.name_heap);
+
+                    switch (value.*) {
                         .agent => |agent_ref| {
                             if (agent_ref.isNum()) {
                                 break :val .{ .special = agent_ref.asSpec() };
@@ -132,15 +134,7 @@ pub fn evalEquation(c: *Core, eq: Equation) !void {
     defer {
         if (Config.debug_printing.benchmark) {
             if (c.profiler) |profiler| {
-                profiler.incInteraction();
-
-                if (Config.debug_printing.print_memory_usage) {
-                    if (profiler.shouldGetAgentStructure()) {
-                        profiler.collectAgentStructure(c.local_ctx.agent_heap) catch |err| {
-                            std.log.err("{s} during collectAgentStructure", .{@errorName(err)});
-                        };
-                    }
-                }
+                profiler.recordInteraction(c.local_ctx.agent_heap.profiledHeap());
             }
         }
     }

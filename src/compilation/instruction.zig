@@ -14,6 +14,7 @@ const Config = @import("config");
 
 const Scope = @import("scope.zig");
 const RegisterId = Scope.RegisterId;
+pub const register_count = Scope.register_count;
 const NameInfo = Scope.NameInfo;
 
 const Agent = Types.Agent;
@@ -22,7 +23,6 @@ const Special = Types.Special;
 const Name = Types.Name;
 const Value = Types.Value;
 const Equation = Types.Equation;
-const number_id = @import("vm").Builtin.number_id;
 
 pub const Port = Condition.Port;
 
@@ -184,7 +184,7 @@ pub fn compileNumber(
     ctx: *const TermContext,
     obj: AST.Object,
 ) !CompiledTerm {
-    const special_reg = ctx.scope.getFree();
+    const special_reg = try ctx.scope.getFree();
     const special = try Compilation.getNumberType(obj.portlist.?[0].val.name);
     try ctx.appendInstruction(mk_agent_ref(AgentRef.fromSpec(special), special_reg));
 
@@ -227,7 +227,7 @@ pub fn compileAgent(
 ) !CompiledTerm {
     const id = try ctx.runtime.agent_id_map.get(ag.name);
     const arity = try ctx.runtime.agent_arities.get(id, ag.portlist.?.len);
-    const reg = ctx.scope.getFree();
+    const reg = try ctx.scope.getFree();
     try ctx.appendInstruction(Instruction.mk_agent(id, reg));
 
     for (0..arity) |idx| {
@@ -271,6 +271,8 @@ pub fn compilePairs(
     diag: *Diagnostic,
 ) !CompiledPairs {
     var list = std.ArrayList(Instruction).empty;
+    errdefer list.deinit(runtime.gpa);
+
     var scope = Scope.init(runtime.gpa);
     defer scope.deinit();
     const ctx: TermContext = .{
@@ -440,7 +442,7 @@ pub fn compileNumRule(
     }
 
     return CompiledRule{
-        .{ .agents = .{ .lhs = agent_id, .rhs = number_id } },
+        .{ .agents = .{ .lhs = agent_id, .rhs = Agent.number_id } },
         try toArenaOwnedSlice(ConditionedRule, &lst, runtime.gpa, runtime.arena),
     };
 }

@@ -22,7 +22,7 @@ pub fn PrivateCache(
 
     return struct {
         const Self = @This();
-        const Entry = @import("entry.zig").Entry(T);
+        const Entry = @import("../entry.zig").Entry(T);
         const Block = @import("block.zig").Block(T);
 
         const slots = capacity + 1;
@@ -104,7 +104,7 @@ pub fn PrivateCache(
     };
 }
 
-const TestEntry = @import("entry.zig").Entry(u8);
+const TestEntry = @import("../entry.zig").Entry(u8);
 const TestBlock = @import("block.zig").Block(u8);
 
 fn expectPair(block: TestBlock, head: *TestEntry, tail: *TestEntry) !void {

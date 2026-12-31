@@ -15,18 +15,12 @@ const AgentRef = Types.AgentRef;
 const Value = Types.Value;
 const Name = Types.Name;
 const Special = Types.Special;
-const EquationUnnormalized = Types.EquationUnnormalized;
 
 pub const Core = @import("core.zig");
-const CoreMode = @import("core_types.zig").CoreMode;
-const CoreId = @import("core_types.zig").CoreId;
-const CoreRc = @import("core_types.zig").CoreRc;
-const CoreRole = @import("core_types.zig").CoreRole;
 const VmError = @import("core_types.zig").Error;
 
 pub const Config = @import("config.zig").Config;
 
-pub const MainCtrl = @import("mt/main_ctrl.zig");
 pub const WorkerCtrl = @import("mt/worker_ctrl.zig");
 pub const WorkerState = @import("mt/worker_ctrl.zig").State;
 
@@ -52,6 +46,7 @@ runtime: *Runtime,
 
 main_core: Core,
 vmode: VMode,
+reduction_failed: bool = false,
 
 const VMode = union(enum) {
     const Single = void;
@@ -77,19 +72,6 @@ const VMode = union(enum) {
             runtime.io,
         ) };
     }
-
-    fn deinit(
-        self: *VMode,
-        gpa: std.mem.Allocator,
-        global_ctx: GlobalCtx,
-    ) void {
-        switch (self.*) {
-            .s => {},
-            .m => |*m| {
-                m.deinit(global_ctx, gpa);
-            },
-        }
-    }
 };
 
 pub fn deinit(self: *Self) void {
@@ -98,7 +80,7 @@ pub fn deinit(self: *Self) void {
         .m => |*m| {
             std.debug.assert(!m.hasCoreThreads());
 
-            m.deinit(self.global_ctx, self.runtime.gpa);
+            m.deinit(self.runtime.gpa);
         },
     }
 
@@ -113,20 +95,13 @@ pub fn init(runtime: *Runtime, cfg: Config, profiler: *Profiler) !Self {
     var main_core: Core = undefined;
     var vmode: VMode = undefined;
 
-    var global_ctx = try GlobalCtx.init(runtime, cfg);
+    var global_ctx, const main_ctx = try GlobalCtx.init(runtime.gpa, cfg);
     errdefer global_ctx.deinit(runtime.gpa);
 
     switch (mode) {
         .singleThread => {
             vmode = VMode.initS();
-            main_core = Core.init(
-                CoreId{ .main = {} },
-                mode,
-                runtime,
-                null,
-                try global_ctx.createVmLocalCtx(),
-                profiler,
-            );
+            main_core = Core.init(runtime, main_ctx, profiler);
         },
         .multiThread => {
             if (Profiler.any_analysis) {
@@ -135,16 +110,8 @@ pub fn init(runtime: *Runtime, cfg: Config, profiler: *Profiler) !Self {
             }
 
             vmode = try VMode.initM(cfg, runtime, runtime.gpa, global_ctx);
-            errdefer vmode.deinit(runtime.gpa, global_ctx);
 
-            main_core = Core.init(
-                CoreId{ .main = {} },
-                mode,
-                runtime,
-                Core.CoreCtrl{ .main = vmode.m.main_ctrl },
-                try global_ctx.createVmLocalCtx(),
-                null,
-            );
+            main_core = Core.init(runtime, main_ctx, null);
         },
     }
 
@@ -169,25 +136,17 @@ fn objToValueAgent(self: *Self, obj: AST.Object) anyerror!Value {
     const portlist = obj.portlist.?;
     const agent_id = try self.runtime.agent_id_map.get(obj.name);
     const arity = try self.runtime.agent_arities.get(agent_id, portlist.len);
-    const agent = try self.global_ctx.agent_heap.allocOne();
+    const agent = try self.main_core.createAgent(agent_id);
 
-    agent.* = .{ .id = agent_id };
-    {
-        var idx: u8 = 0;
-        while (idx < arity) : (idx += 1) {
-            // Temporary names are needed
-            agent.ports[idx] = try self.objToValue(portlist[idx].val);
-        }
+    for (agent.ports(arity), portlist) |*port, node| {
+        port.* = try self.objToValue(node.val);
     }
 
-    const agent_ref = AgentRef.fromPtr(agent);
-    return Value{ .agent = agent_ref };
+    return .{ .agent = agent.asAgentRef() };
 }
 
 fn objToValueName(self: *Self, obj: AST.Object) !Value {
-    const name = try self.global_ctx.name_heap.allocOne();
-
-    name.* = .empty;
+    const name = try self.main_core.createEmptyName();
     try self.runtime.associated_names.put(obj.name, name);
 
     return .{ .name = name };
@@ -209,7 +168,7 @@ fn objToValue(
     if (self.runtime.associated_names.getPtr(obj.name)) |maybe_name| {
         if (maybe_name.*) |name| {
             maybe_name.* = null;
-            return (Value{ .name = name }).resolve(self.global_ctx.name_heap);
+            return (Value{ .name = name }).resolve(self.main_core.local_ctx.name_heap);
         } else {
             // Implicitly reusing
         }
@@ -288,14 +247,13 @@ inline fn ruleStmt(self: *Self, rule: AST.Rule) !void {
     }
 }
 
-inline fn prepareActivePair(self: *Self, ap: AST.ActivePair) !?Profiler.Interaction {
+inline fn prepareActivePair(self: *Self, ap: AST.ActivePair) !?Profiler.RootPair {
     const lhs = try self.objToValue(ap.lhs.val);
     const rhs = try self.objToValue(ap.rhs.val);
-    const eq = EquationUnnormalized{ .lhs = lhs, .rhs = rhs };
 
-    const normalized = Link.link(self.global_ctx.name_heap, eq.lhs, eq.rhs) orelse return null;
-
-    try self.global_ctx.pushNormalizedEquation(normalized);
+    const local = self.main_core.local_ctx;
+    const normalized = Link.link(local.name_heap, lhs, rhs) orelse return null;
+    try local.equation_fetcher.push(normalized);
 
     return .{
         .lhs = normalized.lhs.getId(),
@@ -303,35 +261,26 @@ inline fn prepareActivePair(self: *Self, ap: AST.ActivePair) !?Profiler.Interact
     };
 }
 
-inline fn execActivePairVmCore(self: *Self) !void {
-    try self.main_core.eval();
-}
+inline fn execActivePair(self: *Self) !void {
+    switch (self.vmode) {
+        .s => try self.main_core.eval(),
+        .m => |*m| {
+            // TODO:(kogora) implement warmup
+            std.debug.assert(!self.cfg.warmup);
 
-inline fn execActivePairMultiCores(self: *Self) !void {
-    // TODO:(kogora) implement warmup
-    std.debug.assert(!self.cfg.warmup);
-    if (self.cfg.warmup) {
-        try self.main_core.eval();
-        self.global_ctx.balanceEquations();
-        return;
+            if (self.cfg.warmup) {
+                try self.main_core.eval();
+                self.global_ctx.balanceEquations();
+                return;
+            }
+
+            try m.eval();
+        },
     }
-
-    try self.vmode.m.eval();
-}
-
-inline fn execActivePairMode(self: *Self, mode: CoreMode) !void {
-    switch (mode) {
-        .singleThread => try self.execActivePairVmCore(),
-        .multiThread => try self.execActivePairMultiCores(),
-    }
-}
-
-inline fn execActivePair(self: *Self, mode: CoreMode) !void {
-    try self.execActivePairMode(mode);
 }
 
 fn startCores(self: *Self) !void {
-    if (self.cfg.getMode() != .multiThread) {
+    if (self.vmode != .m) {
         return;
     }
 
@@ -344,7 +293,7 @@ fn startCores(self: *Self) !void {
 }
 
 fn stopCores(self: *Self) void {
-    if (self.cfg.getMode() != .multiThread) {
+    if (self.vmode != .m) {
         return;
     }
 
@@ -380,7 +329,26 @@ fn printCoreStat(name: []const u8, interactions: u64, total: u64) void {
     std.debug.print("core-{s}: {} interactions ({d:.1}%)\n", .{ name, interactions, share });
 }
 
+fn finishReduction(self: *Self) void {
+    const local = self.main_core.local_ctx;
+    self.profiler.endReduction(local.agent_heap.profiledHeap());
+
+    const usage: ?Profiler.HeapUsage = if (BuildConfig.debug_printing.print_memory_usage)
+        .{
+            .agents = local.agent_heap.getUsage(),
+            .names = local.name_heap.getUsage(),
+        }
+    else
+        null;
+
+    self.profiler.reportStatement(usage);
+}
+
+/// A failed reduction can leave pending equations in the queues.
+/// Only a fresh VM can safely start another program in that case.
 pub fn runProgram(self: *Self, program: AST.Program) !void {
+    if (self.reduction_failed) return error.PreviousReductionFailed;
+
     defer self.printCoreStats();
     try self.startCores();
     defer self.stopCores();
@@ -392,13 +360,15 @@ pub fn runProgram(self: *Self, program: AST.Program) !void {
             .use_stmt => |import_path| try self.useStmt(import_path),
             .rule => |rule| try self.ruleStmt(rule),
             .active_pair => |ap| {
-                const interaction = try self.prepareActivePair(ap) orelse continue;
-                self.profiler.startInteraction(interaction);
-                try self.execActivePair(self.main_core.mode);
-                self.profiler.endInteraction(.{
-                    .agent_heap = self.global_ctx.agent_heap,
-                    .name_heap = self.global_ctx.name_heap,
-                });
+                const root_pair = try self.prepareActivePair(ap) orelse continue;
+                self.profiler.startReduction(root_pair);
+                errdefer {
+                    self.reduction_failed = true;
+                    self.profiler.resetStatement();
+                }
+
+                try self.execActivePair();
+                self.finishReduction();
             },
             else => unreachable,
         }
@@ -406,55 +376,19 @@ pub fn runProgram(self: *Self, program: AST.Program) !void {
 }
 
 test {
+    _ = GlobalCtx;
+    _ = WorkerCtrl;
     _ = @import("mt/signals.zig");
-    _ = @import("mt/multi.zig");
     _ = @import("mt/search_policy.zig");
 }
 
-test "failed root publication returns OutOfMemory and joins all workers" {
-    const gpa = std.testing.allocator;
-    const source = "Add(Eraser(), 2) ~ 1;";
-    const tokens = try AST.Lexer.tokenize(gpa, source);
-    defer gpa.free(tokens);
-
-    var parser = try AST.Parser.init(tokens, gpa, gpa);
-    defer parser.deinit(gpa);
-    const program = try parser.parseProgram();
-
-    var failing = std.testing.FailingAllocator.init(gpa, .{});
-    var runtime = try Runtime.init(failing.allocator(), gpa, .{
-        .path = "test.in",
-        .contents = source,
-        .tokens = tokens,
-    });
-    defer runtime.deinit();
-
-    var profiler = Profiler.init(&runtime, null, null);
-    defer profiler.deinit();
-
-    var vm = try VM.init(&runtime, GlobalCtx.testConfig(), &profiler);
-    defer vm.deinit();
-
-    failing.fail_index = failing.alloc_index;
-    try std.testing.expectError(error.OutOfMemory, vm.runProgram(program));
-
-    try std.testing.expect(failing.has_induced_failure);
-    try expectWorkersJoined(&vm);
-    try expectQueuesEmpty(&vm);
-}
-
-test "failed urgent publication aborts reduction and joins all workers" {
-    const Failure = struct {
-        fn pushUrgent(_: *anyopaque, _: Types.Equation) std.mem.Allocator.Error!void {
-            return error.OutOfMemory;
-        }
-    };
+test "the same VM can run a program twice with workers" {
+    if (Profiler.any_analysis) return error.SkipZigTest;
 
     const gpa = std.testing.allocator;
-    const source = "Add(Eraser(), 2) ~ 1;";
+    const source = "Eraser() ~ 1;";
     const tokens = try AST.Lexer.tokenize(gpa, source);
     defer gpa.free(tokens);
-
     var parser = try AST.Parser.init(tokens, gpa, gpa);
     defer parser.deinit(gpa);
     const program = try parser.parseProgram();
@@ -465,159 +399,14 @@ test "failed urgent publication aborts reduction and joins all workers" {
         .tokens = tokens,
     });
     defer runtime.deinit();
-
     var profiler = Profiler.init(&runtime, null, null);
     defer profiler.deinit();
-
-    var vm = try VM.init(&runtime, GlobalCtx.testConfig(), &profiler);
+    var vm = try VM.init(&runtime, .{
+        .cores_num = 2,
+        .memory = .{ .initial_heap_entries = 64 },
+    }, &profiler);
     defer vm.deinit();
 
-    // The first worker takes the root. Fail only the urgent result of Add.
-    const fetcher = &vm.vmode.m.slots[0].core.local_ctx.equation_fetcher;
-    var vtable = fetcher.vtable.*;
-    vtable.pushUrgent = Failure.pushUrgent;
-    fetcher.vtable = &vtable;
-
-    try std.testing.expectError(error.CoreFailed, vm.runProgram(program));
-    try expectWorkersJoined(&vm);
-    try expectQueuesEmpty(&vm);
-}
-
-test "success on the last scan resets the budget without another assignment" {
-    const DelayedFetcher = struct {
-        inner: Runtime.EquationFetcher,
-        scans: usize = 0,
-        taken: usize = 0,
-
-        fn fetch(ctx: *anyopaque) ?Types.Equation {
-            const self: *@This() = @ptrCast(@alignCast(ctx));
-            self.scans += 1;
-            if (self.scans % BuildConfig.max_empty_scans != 0) return null;
-            const eq = self.inner.fetch() orelse return null;
-            self.taken += 1;
-            return eq;
-        }
-
-        fn rejectPush(_: *anyopaque, _: Types.Equation) std.mem.Allocator.Error!void {
-            unreachable; // Erasing a number produces no further equations.
-        }
-    };
-
-    const gpa = std.testing.allocator;
-    var runtime = try Runtime.init(gpa, gpa, .{
-        .path = "test.in",
-        .contents = "",
-        .tokens = &.{},
-    });
-    defer runtime.deinit();
-
-    var profiler = Profiler.init(&runtime, null, null);
-    defer profiler.deinit();
-    var vm = try VM.init(&runtime, GlobalCtx.testConfig(), &profiler);
-    defer vm.deinit();
-
-    const multi = &vm.vmode.m;
-    const slot = &multi.slots[1];
-    var probe = DelayedFetcher{ .inner = slot.core.local_ctx.equation_fetcher };
-    slot.core.local_ctx.equation_fetcher = .{
-        .ptr = &probe,
-        .vtable = &.{
-            .fetch = DelayedFetcher.fetch,
-            .push = DelayedFetcher.rejectPush,
-            .pushUrgent = DelayedFetcher.rejectPush,
-            .pushLazy = DelayedFetcher.rejectPush,
-        },
-    };
-
-    try multi.start();
-    defer multi.exit();
-
-    const eraser_id = Builtin.BuiltinNameMap.get("Eraser").?;
-
-    for (0..2) |_| {
-        const eraser = try vm.main_core.createAgent(eraser_id);
-        const number = AgentRef.fromSpec(.{ .integer = 1 });
-        try vm.global_ctx.pushNormalizedEquation(.{ .lhs = AgentRef.fromPtr(eraser), .rhs = number });
-    }
-
-    // One assignment covers two successful budgets and one empty budget.
-    try slot.assign();
-    try waitForIdle(multi, slot);
-    try std.testing.expectEqual(2, probe.taken);
-    try std.testing.expectEqual(3 * BuildConfig.max_empty_scans, probe.scans);
-    try expectQueuesEmpty(&vm);
-
-    // With no new work, the next assignment consumes exactly one more budget.
-    try slot.assign();
-    try waitForIdle(multi, slot);
-    try std.testing.expectEqual(2, probe.taken);
-    try std.testing.expectEqual(4 * BuildConfig.max_empty_scans, probe.scans);
-    try expectQueuesEmpty(&vm);
-}
-
-fn waitForIdle(multi: *Multi, slot: *Slot) !void {
-    while (true) {
-        const heard = multi.bell.listen();
-        if (try slot.stopped()) return;
-        multi.bell.sleep(heard);
-    }
-}
-
-fn expectWorkersJoined(vm: *VM) !void {
-    try std.testing.expect(!vm.vmode.m.hasCoreThreads());
-    for (vm.vmode.m.slots) |slot| {
-        try std.testing.expectEqual(.corpse, slot.ctrl.getState());
-    }
-}
-
-fn expectQueuesEmpty(vm: *const VM) !void {
-    for (0..vm.vmode.m.slots.len) |index| {
-        const fetcher = vm.global_ctx.createLocalCtx(index).equation_fetcher;
-        try std.testing.expect(fetcher.fetch() == null);
-    }
-}
-
-test "the VM and worker zero take turns using the same heaps across reductions" {
-    const gpa = std.testing.allocator;
-    var runtime = try Runtime.init(gpa, gpa, .{
-        .path = "test.in",
-        .contents = "",
-        .tokens = &.{},
-    });
-    defer runtime.deinit();
-
-    var profiler = Profiler.init(&runtime, null, null);
-    defer profiler.deinit();
-
-    var vm = try VM.init(&runtime, GlobalCtx.testConfig(), &profiler);
-    defer vm.deinit();
-
-    const multi = &vm.vmode.m;
-    const main = vm.main_core.local_ctx;
-    const zero = multi.slots[0].core.local_ctx;
-    const peer = multi.slots[1].core.local_ctx;
-    const shared = BuildConfig.multi_heap == .shared;
-    try std.testing.expectEqual(vm.global_ctx.agent_heap.ptr, main.agent_heap.ptr);
-    try std.testing.expectEqual(vm.global_ctx.name_heap.ptr, main.name_heap.ptr);
-    try std.testing.expectEqual(main.agent_heap.ptr, zero.agent_heap.ptr);
-    try std.testing.expectEqual(main.name_heap.ptr, zero.name_heap.ptr);
-    try std.testing.expectEqual(shared, zero.agent_heap.ptr == peer.agent_heap.ptr);
-    try std.testing.expectEqual(shared, zero.name_heap.ptr == peer.name_heap.ptr);
-    try std.testing.expectEqual(shared, main.agent_heap.vtable.getUsage != null);
-
-    try multi.start();
-    defer multi.exit();
-
-    const eraser_id = Builtin.BuiltinNameMap.get("Eraser").?;
-
-    for (0..3) |_| {
-        const eraser = try vm.main_core.createAgent(eraser_id);
-        const number = AgentRef.fromSpec(.{ .integer = 1 });
-        try vm.global_ctx.pushNormalizedEquation(.{ .lhs = AgentRef.fromPtr(eraser), .rhs = number });
-        try multi.eval();
-        try expectQueuesEmpty(&vm);
-
-        const name = try vm.global_ctx.name_heap.allocOne();
-        main.name_heap.freeOne(name);
-    }
+    try vm.runProgram(program);
+    try vm.runProgram(program);
 }

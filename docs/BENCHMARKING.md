@@ -2,6 +2,9 @@
 
 **Bancai** allows you to collect execution stats if compiled with specific build flags.
 
+With `-Dbenchmark` or `-Dprint-memory-usage`, `zig build test` runs only
+unit tests. Run the golden tests without these flags.
+
 ## Execution time and interaction count
 
 `-Dbenchmark` to get execution time and interactions count per active pair statement.
@@ -21,15 +24,23 @@ end.
 True()
 ```
 
+For [agent layout](MEMORY.md) comparisons, use identical input data.
+`MakeRandomList` generates a new list on each run. Equal `-m` values
+reserve the same number of entries, whose sizes depend on the layout.
+
 ## Memory consumption
 
-`-Dprint-memory-usage` allows you to collect information on agent and name heap usage, specifically, the free and used count after interaction, and peak fullness during execution per active pair statement.
+Build with `-Dprint-memory-usage -Dagent_classes=1` and run with one thread
+(`-t 1`). The default `objpool` heap and `-Dheap=basic` both report used
+and free entries in the agent and name heaps after each active pair
+statement, along with peak occupancy during that statement.
 
-When using `-Dheap=basic` along with `-Dbenchmark` and the aforementioned flag, you also get information on the exact agent heap structure. Use `--profiling-window` CLI flag to also collect periodic snapshot during the active pair statement execution.
+For per-ID counts and `agent_structure.csv`, add `-Dheap=basic -Dbenchmark`.
+Use `--profiling-window` to collect periodic snapshots during reduction.
 
 ```
 
-$ zig build run -Doptimize=ReleaseFast -Dbenchmark -Dprint-memory-usage -Dheap=basic -- -f ./benchmarks/merge_sort.in -m 40000000 --profiling-window 10000000
+$ zig build run -Doptimize=ReleaseFast -Dbenchmark -Dprint-memory-usage -Dheap=basic -Dagent_classes=1 -- -f ./benchmarks/merge_sort.in -m 40000000 --profiling-window 10000000
 analyzed data for (MakeRandomList ~ #number) begin
 1 interaction in 0.033423s
 Profiling data after 1 interaction
@@ -81,7 +92,7 @@ end.
 By default, data is printed to `stderr` using Zig's `std.debug.print`. You can also collect data in table format using bancai's `--export-csv-dir` flag. The data is organazied into subdirectories within the specified directory, with names corresponding to the profiled active pair statements.
 
 ```
-$ zig build run -Doptimize=ReleaseFast -Dbenchmark -Dprint-memory-usage -Dheap=basic -- -f ./benchmarks/merge_sort.in -m 40000000 --profiling-window 10000000 --export-csv-dir=./example-bench &> /dev/null
+$ zig build run -Doptimize=ReleaseFast -Dbenchmark -Dprint-memory-usage -Dheap=basic -Dagent_classes=1 -- -f ./benchmarks/merge_sort.in -m 40000000 --profiling-window 10000000 --export-csv-dir=./example-bench &> /dev/null
 $ tree example-bench
 example-bench
 ├── 0MakeRandomList~#number

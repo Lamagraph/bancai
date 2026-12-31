@@ -3,13 +3,11 @@ const std = @import("std");
 
 const Runtime = @import("shared_runtime");
 
-const Core = @import("../core.zig");
 const VmError = @import("../core_types.zig").Error;
 const SearchPolicy = @import("search_policy.zig");
 const Config = @import("../config.zig").Config;
 const GlobalCtx = @import("../global_ctx.zig").GlobalCtx;
 
-const MainCtrl = @import("main_ctrl.zig");
 const DoorBell = @import("door_bell.zig").DoorBell;
 const Slot = @import("slot.zig");
 
@@ -25,7 +23,6 @@ pub const VmState = enum {
 var available_core_id: u32 = 0;
 
 pub const Multi = struct {
-    main_ctrl: *MainCtrl,
     bell: *DoorBell,
 
     state: VmState,
@@ -33,13 +30,9 @@ pub const Multi = struct {
 
     slots: []Slot,
 
-    fn deinitSlots(
-        slots: []Slot,
-        global_ctx: GlobalCtx,
-        gpa: std.mem.Allocator,
-    ) void {
+    fn deinitSlots(slots: []Slot, gpa: std.mem.Allocator) void {
         for (slots) |*slot| {
-            slot.deinit(global_ctx, gpa);
+            slot.deinit(gpa);
         }
 
         gpa.free(slots);
@@ -58,7 +51,7 @@ pub const Multi = struct {
         // Only the first `inited_cnt` slots own resources.
         var inited_cnt: usize = 0;
         errdefer for (slots[0..inited_cnt]) |*slot| {
-            slot.deinit(global_ctx, gpa);
+            slot.deinit(gpa);
         };
 
         for (slots, 0..) |*slot, index| {
@@ -71,19 +64,6 @@ pub const Multi = struct {
         return slots;
     }
 
-    fn deinitMainCtrl(main_ctrl: *MainCtrl, gpa: std.mem.Allocator) void {
-        main_ctrl.deinit();
-        gpa.destroy(main_ctrl);
-    }
-
-    fn initMainCtrl(gpa: std.mem.Allocator) !*MainCtrl {
-        const main_ctrl = try gpa.create(MainCtrl);
-        errdefer gpa.destroy(main_ctrl);
-
-        main_ctrl.* = MainCtrl.init();
-        return main_ctrl;
-    }
-
     fn deinitBell(bell: *DoorBell, gpa: std.mem.Allocator) void {
         gpa.destroy(bell);
     }
@@ -94,13 +74,8 @@ pub const Multi = struct {
         return bell;
     }
 
-    pub fn deinit(
-        self: *Multi,
-        global_ctx: GlobalCtx,
-        gpa: std.mem.Allocator,
-    ) void {
-        deinitMainCtrl(self.main_ctrl, gpa);
-        deinitSlots(self.slots, global_ctx, gpa);
+    pub fn deinit(self: *Multi, gpa: std.mem.Allocator) void {
+        deinitSlots(self.slots, gpa);
         deinitBell(self.bell, gpa);
     }
 
@@ -119,15 +94,10 @@ pub const Multi = struct {
         errdefer deinitBell(bell, gpa);
 
         const slots = try initSlots(runtime, global_ctx, slot_cnt, bell, gpa);
-        errdefer deinitSlots(slots, global_ctx, gpa);
-
-        const main_ctrl = try initMainCtrl(gpa);
-        errdefer deinitMainCtrl(main_ctrl, gpa);
 
         return .{
             .state = .init,
             .slots = slots,
-            .main_ctrl = main_ctrl,
             .bell = bell,
         };
     }
@@ -144,7 +114,7 @@ pub const Multi = struct {
 
     fn spawnCoreThreads(self: *Multi) !void {
         for (self.slots) |*slot| {
-            slot.thread = try std.Thread.spawn(.{}, Core.eval, .{&slot.core});
+            slot.thread = try std.Thread.spawn(.{}, Slot.run, .{slot});
         }
     }
 
@@ -199,6 +169,15 @@ pub const Multi = struct {
     pub fn start(self: *Multi) !void {
         std.debug.assert(!self.hasCoreThreads());
 
+        // A previous run joined its workers. Only the VM owns their
+        // channels and controls until the replacement threads start.
+        if (self.state == .exit) {
+            for (self.slots) |*slot| {
+                slot.sig_ch.* = .init();
+                slot.ctrl.* = .init(slot.sig_ch, self.bell);
+            }
+        }
+
         errdefer self.exit();
         try self.spawnCoreThreads();
         try self.transit(.stop);
@@ -247,25 +226,3 @@ pub const Multi = struct {
         self.killCoreThreadsUnsafe();
     }
 };
-
-test "a pending search cannot mask a worker failure" {
-    const WorkerCtrl = @import("worker_ctrl.zig");
-    const SigChannel = @import("signals.zig").SigChannel;
-    var bell = DoorBell.init(std.testing.io);
-    var channel = SigChannel.init();
-    var worker = WorkerCtrl.init(&channel, &bell);
-    var slots = [_]Slot{.{ .ctrl = &worker, .sig_ch = &channel, .core = undefined }};
-    var multi: Multi = .{
-        .main_ctrl = undefined,
-        .bell = &bell,
-        .slots = &slots,
-        .state = .eval,
-    };
-
-    try std.testing.expect(channel.putSignal(.search_sig));
-    worker.putState(.goner);
-    try std.testing.expectError(error.CoreFailed, multi.observe());
-
-    worker.putState(.corpse);
-    try std.testing.expectError(error.CoreFailed, multi.observe());
-}

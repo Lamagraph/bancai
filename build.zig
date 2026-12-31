@@ -1,6 +1,7 @@
 const std = @import("std");
 const Memory = @import("src/shared_runtime/memory.zig");
-const HeapKind = Memory.HeapKind;
+
+const BaseHeapKind = enum { basic, growing, objpool };
 const MultiHeapKind = enum { shared, work_stealing };
 
 const FetcherKind = enum { shared, work_stealing };
@@ -84,10 +85,75 @@ fn addMultithreadingOptions(
     options.addOption(bool, "check_name_arrivals", check_name_arrivals);
 }
 
-fn addHeapOptions(b: *std.Build, options: *std.Build.Step.Options) void {
-    const heap = b.option(HeapKind, "heap", "Fixed-size heap (default: objpool)") orelse
-        .objpool;
-    options.addOption(HeapKind, "heap", heap);
+fn addAgentOptions(
+    b: *std.Build,
+    options: *std.Build.Step.Options,
+    print_memory_usage: bool,
+) void {
+    const max_ports = b.option(
+        usize,
+        "max_ports",
+        "Maximum auxiliary ports per agent (10 to 255, default: 10)",
+    ) orelse 10;
+
+    if (max_ports < 10 or max_ports > std.math.maxInt(u8)) {
+        std.log.err("-Dmax_ports must fit Tuple10 and a u8 arity (10 to 255)", .{});
+        b.invalid_user_input = true;
+    }
+
+    const max_classes = @min(15, max_ports);
+    const agent_classes = b.option(
+        usize,
+        "agent_classes",
+        "Evenly spaced agent capacities (1 to min(15, max_ports), default: 5)",
+    ) orelse 5;
+
+    if (agent_classes == 0 or agent_classes > max_classes) {
+        std.log.err(
+            "-Dagent_classes must be between 1 and {d} for -Dmax_ports={d}",
+            .{ max_classes, max_ports },
+        );
+        b.invalid_user_input = true;
+    }
+
+    if (print_memory_usage and agent_classes != 1) {
+        std.log.err("-Dprint-memory-usage requires -Dagent_classes=1", .{});
+        b.invalid_user_input = true;
+    }
+
+    const initial_classes = b.option(
+        usize,
+        "initial_agent_classes",
+        "Smallest classes to reserve in growing heaps (default: up to 3)",
+    ) orelse @min(3, agent_classes);
+
+    if (initial_classes == 0 or initial_classes > agent_classes) {
+        std.log.err("-Dinitial_agent_classes must be between 1 and -Dagent_classes", .{});
+        b.invalid_user_input = true;
+    }
+
+    options.addOption(usize, "initial_agent_classes", initial_classes);
+    options.addOption(usize, "agent_classes", agent_classes);
+    options.addOption(usize, "max_ports", max_ports);
+}
+
+fn addHeapOptions(
+    b: *std.Build,
+    options: *std.Build.Step.Options,
+    print_memory_usage: bool,
+) void {
+    const heap = b.option(
+        BaseHeapKind,
+        "heap",
+        "Single-threaded and shared heap (default: objpool)",
+    ) orelse .objpool;
+    options.addOption(BaseHeapKind, "heap", heap);
+
+    // TODO:(kogora) Support getUsage for growing heaps.
+    if (print_memory_usage and heap == .growing) {
+        std.log.err("-Dprint-memory-usage requires -Dheap=basic or objpool", .{});
+        b.invalid_user_input = true;
+    }
 
     const multi_heap = b.option(
         MultiHeapKind,
@@ -138,17 +204,20 @@ pub fn build(b: *std.Build) void {
 
     const mod_ast = b.addModule("ast", .{
         .target = target,
+        .optimize = optimize,
         .root_source_file = b.path("src/ast/ast.zig"),
     });
 
     const mod_debug = b.addModule("debug", .{
         .target = target,
+        .optimize = optimize,
         .root_source_file = b.path("src/debug.zig"),
     });
 
     const mod_profiler = b.addModule("profiler", .{
         .root_source_file = b.path("src/profiler/profiler.zig"),
         .target = target,
+        .optimize = optimize,
         .imports = &.{
             .{ .name = "debug", .module = mod_debug },
         },
@@ -157,6 +226,7 @@ pub fn build(b: *std.Build) void {
     const mod_shared_runtime = b.addModule("shared_runtime", .{
         .root_source_file = b.path("src/shared_runtime/runtime.zig"),
         .target = target,
+        .optimize = optimize,
         .imports = &.{
             .{ .name = "debug", .module = mod_debug },
             .{ .name = "ast", .module = mod_ast },
@@ -166,6 +236,7 @@ pub fn build(b: *std.Build) void {
     const mod_compilation = b.addModule("compilation", .{
         .root_source_file = b.path("src/compilation/compilation.zig"),
         .target = target,
+        .optimize = optimize,
         .imports = &.{
             .{ .name = "ast", .module = mod_ast },
             .{ .name = "profiler", .module = mod_profiler },
@@ -176,6 +247,7 @@ pub fn build(b: *std.Build) void {
     const mod_vm = b.addModule("vm", .{
         .root_source_file = b.path("src/vm/vm.zig"),
         .target = target,
+        .optimize = optimize,
         .imports = &.{
             .{ .name = "compilation", .module = mod_compilation },
             .{ .name = "ast", .module = mod_ast },
@@ -187,7 +259,6 @@ pub fn build(b: *std.Build) void {
 
     mod_shared_runtime.addImport("vm", mod_vm);
     mod_shared_runtime.addImport("compilation", mod_compilation);
-    mod_compilation.addImport("vm", mod_vm);
     mod_profiler.addImport("shared_runtime", mod_shared_runtime);
     mod_ast.addImport("profiler", mod_profiler);
 
@@ -237,7 +308,8 @@ pub fn build(b: *std.Build) void {
     const options = b.addOptions();
     options.addOption(DebugPrintConfig, "debug_printing", debug_printing);
 
-    addHeapOptions(b, options);
+    addAgentOptions(b, options, debug_printing.print_memory_usage);
+    addHeapOptions(b, options, debug_printing.print_memory_usage);
     addMultithreadingOptions(b, options, optimize);
 
     const mod_options = options.createModule();
@@ -274,7 +346,7 @@ pub fn build(b: *std.Build) void {
     golden_testing_run_cmd.addArtifactArg(exe);
     golden_testing_run_cmd.addArg(mode_str);
 
-    const test_step = b.step("test", "Run tests");
+    const test_step = b.step("test", "Run tests (unit tests only with profiling)");
     test_step.dependOn(&run_exe_tests.step);
 
     for (submodules) |submodule| {
@@ -284,5 +356,9 @@ pub fn build(b: *std.Build) void {
     }
 
     test_step.dependOn(&run_golden_tests_tests.step);
-    test_step.dependOn(&golden_testing_run_cmd.step);
+
+    // Golden comparisons require empty stderr and runs on multiple cores.
+    if (!debug_printing.benchmark and !debug_printing.print_memory_usage) {
+        test_step.dependOn(&golden_testing_run_cmd.step);
+    }
 }

@@ -4,7 +4,7 @@ const std = @import("std");
 pub fn Block(comptime T: type) type {
     return struct {
         const Self = @This();
-        const Entry = @import("entry.zig").Entry(T);
+        const Entry = @import("../entry.zig").Entry(T);
 
         head: *Entry,
         tail: *Entry,
