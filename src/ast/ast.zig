@@ -31,6 +31,7 @@ pub const Name = struct {
 pub const Object = struct {
     name: []const u8,
     portlist: ?[]Node(Object),
+    is_num_name_obj: bool = false,
 
     pub fn isNumber(self: *const Object) bool {
         return self.name[0] == '#';

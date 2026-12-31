@@ -1,4 +1,5 @@
 const std = @import("std");
+const builtin = @import("builtin");
 const AST = @import("ast");
 const Runtime = @import("shared_runtime");
 const Types = Runtime.Types;
@@ -21,6 +22,7 @@ const Special = Types.Special;
 const Name = Types.Name;
 const Value = Types.Value;
 const Equation = Types.Equation;
+const number_id = @import("vm").Builtin.number_id;
 
 pub const Port = Condition.Port;
 
@@ -49,6 +51,7 @@ const Tag = union(enum) {
     put_into_port: Port.Idx,
     push,
     load_arguments,
+    assert_num,
 };
 
 pub fn mk_agent(id: Agent.Id, loc: RegisterId) Instruction {
@@ -94,6 +97,13 @@ pub fn load_arguments() Instruction {
     };
 }
 
+pub fn assert_num(loc: RegisterId) Instruction {
+    return .{
+        .tag = .assert_num,
+        .operand1 = loc,
+    };
+}
+
 pub fn debugPrintInstruction(runtime: *const Runtime, conditioned_rules: []ConditionedRule) !void {
     for (conditioned_rules, 0..) |conditioned_rule, idx| {
         if (conditioned_rules.len > 1) {
@@ -128,6 +138,9 @@ pub fn debugPrintInstruction(runtime: *const Runtime, conditioned_rules: []Condi
                 },
                 .mk_agent_ref => |agent_ref| {
                     std.debug.print("MKAGENT_REF {any}", .{agent_ref});
+                },
+                .assert_num => {
+                    std.debug.print("ASSERT_NUM", .{});
                 },
             }
         }
@@ -183,11 +196,14 @@ pub fn compileName(
     na: AST.Node(AST.Object),
 ) !CompiledName {
     const name = na.val.name;
+    const is_num_name = na.val.is_num_name_obj;
     var name_info: *NameInfo = undefined;
     if (ctx.scope.map.getPtr(name)) |existing| {
         if (!existing.used) {
             name_info = existing;
-            existing.used = true;
+            // If it is num_name (!existing.num_name = false) can use this Name more than twice,
+            // else (!existing.num_name = true) - mark as used.
+            existing.used = !existing.num_name;
         } else {
             ctx.diag.tag = .{
                 .name_used_twice = .{
@@ -198,7 +214,7 @@ pub fn compileName(
             return HandledError.NameUsedTwice;
         }
     } else {
-        name_info = try ctx.scope.associate(name, na.tslice);
+        name_info = try ctx.scope.associate(name, na.tslice, is_num_name);
         try ctx.appendInstruction(Instruction.mk_name(name_info.location));
     }
 
@@ -272,7 +288,7 @@ pub fn compilePairs(
             diag.tag = .{ .agent_in_argument = port_node.tslice };
             return HandledError.AgentInArgument;
         } else {
-            _ = scope.associate(port.name, port_node.tslice) catch |err| {
+            const name_info = scope.associate(port.name, port_node.tslice, port.is_num_name_obj) catch |err| {
                 if (err == error.ValueExists) {
                     diag.tag = .{
                         .name_used_twice = .{
@@ -285,6 +301,11 @@ pub fn compilePairs(
                     return err;
                 }
             };
+            if (comptime builtin.mode == .debug) {
+                if (port.is_num_name_obj) {
+                    try ctx.appendInstruction(assert_num(name_info.location));
+                }
+            }
         }
     }
 
@@ -296,7 +317,7 @@ pub fn compilePairs(
                 diag.tag = .{ .agent_in_argument = port_node.tslice };
                 return HandledError.AgentInArgument;
             } else {
-                _ = scope.associate(port.name, port_node.tslice) catch |err| {
+                const name_info = scope.associate(port.name, port_node.tslice, port.is_num_name_obj) catch |err| {
                     if (err == error.ValueExists) {
                         diag.tag = .{
                             .name_used_twice = .{
@@ -309,10 +330,15 @@ pub fn compilePairs(
                         return err;
                     }
                 };
+                if (comptime builtin.mode == .debug) {
+                    if (port.is_num_name_obj) {
+                        try ctx.appendInstruction(assert_num(name_info.location));
+                    }
+                }
             }
         }
     } else {
-        _ = scope.associate(rhs.val.name, rhs.tslice) catch |err| {
+        const name_info = scope.associate(rhs.val.name, rhs.tslice, rhs.val.is_num_name_obj) catch |err| {
             if (err == error.ValueExists) {
                 diag.tag = .{
                     .name_used_twice = .{
@@ -325,6 +351,11 @@ pub fn compilePairs(
                 return err;
             }
         };
+        if (comptime builtin.mode == .debug) {
+            if (rhs.val.is_num_name_obj) {
+                try ctx.appendInstruction(assert_num(name_info.location));
+            }
+        }
     }
 
     for (pairs) |node_pair| {
@@ -357,7 +388,7 @@ pub fn compileWildcard(
 
     for (agent.val.portlist.?, 0..) |port, idx| {
         // agent is lhs by default
-        try port_info.put(port.val.name, Port{ .idx = idx, .owner = .lhs });
+        try port_info.put(port.val.name, Port{ .idx = idx, .is_num_name_port = port.val.is_num_name_obj, .owner = .lhs });
     }
 
     try port_info.put(name.val.name, Port{ .idx = null, .owner = .rhs });
@@ -376,9 +407,58 @@ pub fn compileWildcard(
     };
 }
 
+pub fn compileNumRule(
+    runtime: *Runtime,
+    agent: AST.Node(AST.Object),
+    name: AST.Node(AST.Object),
+    rule_exprs: []AST.RuleExpression,
+    diag: *Diagnostic,
+) !CompiledRule {
+    const agent_id = try runtime.agent_id_map.get(agent.val.name);
+
+    _ = try runtime.agent_arities.get(agent_id, agent.val.portlist.?.len);
+
+    var lst = try std.ArrayList(ConditionedRule).initCapacity(runtime.gpa, 1);
+    defer lst.deinit(runtime.gpa);
+
+    var port_info: std.StringHashMap(Port) = .init(runtime.gpa);
+    defer port_info.deinit();
+
+    for (agent.val.portlist.?, 0..) |port, idx| {
+        // agent is lhs by default
+        try port_info.put(port.val.name, Port{ .idx = idx, .is_num_name_port = port.val.is_num_name_obj, .owner = .lhs });
+    }
+
+    try port_info.put(name.val.name, Port{ .idx = null, .is_num_name_port = true, .owner = .rhs });
+
+    for (rule_exprs) |rule_expr| {
+        const instructions = try compilePairs(runtime, agent, name, rule_expr.pairs, diag);
+        try lst.append(runtime.gpa, .{
+            .condition = if (rule_expr.expr) |condition| try Condition.compile(runtime, &port_info, condition, diag) else null,
+            .instructions = instructions,
+        });
+    }
+
+    return CompiledRule{
+        .{ .agents = .{ .lhs = agent_id, .rhs = number_id } },
+        try toArenaOwnedSlice(ConditionedRule, &lst, runtime.gpa, runtime.arena),
+    };
+}
+
 pub fn compileRule(runtime: *Runtime, rule: AST.Rule, diag: *Diagnostic) !CompiledRule {
     if (Config.debug_printing.print_compiled_instructions) {
         std.debug.print("{s} >< {s}\n\n", .{ rule.lhs.val.name, rule.rhs.val.name });
+    }
+
+    if (rule.lhs.val.is_num_name_obj or rule.rhs.val.is_num_name_obj) {
+        // Num rule
+        if (rule.lhs.val.portlist != null) {
+            return try compileNumRule(runtime, rule.lhs, rule.rhs, rule.rule_exprs, diag);
+        } else if (rule.rhs.val.portlist != null) {
+            return try compileNumRule(runtime, rule.rhs, rule.lhs, rule.rule_exprs, diag);
+        } else {
+            unreachable;
+        }
     }
 
     if (rule.lhs.val.portlist == null or rule.rhs.val.portlist == null) {
@@ -405,11 +485,11 @@ pub fn compileRule(runtime: *Runtime, rule: AST.Rule, diag: *Diagnostic) !Compil
     defer port_info.deinit();
 
     for (rule.lhs.val.portlist.?, 0..) |port, idx| {
-        try port_info.put(port.val.name, Port{ .idx = idx, .owner = .lhs });
+        try port_info.put(port.val.name, Port{ .idx = idx, .is_num_name_port = port.val.is_num_name_obj, .owner = .lhs });
     }
 
     for (rule.rhs.val.portlist.?, 0..) |port, idx| {
-        try port_info.put(port.val.name, Port{ .idx = idx, .owner = .rhs });
+        try port_info.put(port.val.name, Port{ .idx = idx, .is_num_name_port = port.val.is_num_name_obj, .owner = .rhs });
     }
 
     for (rule.rule_exprs) |rule_expr| {

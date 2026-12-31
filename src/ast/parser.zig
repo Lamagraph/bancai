@@ -253,7 +253,7 @@ fn parseObjList(self: *Parser) error{ NoSpaceLeft, OutOfMemory, ErrorDuringParsi
 
     while (self.peek().tag != .rparen) {
         switch (self.peek().tag) {
-            .identifier, .lparen, .numeric_literal => {
+            .identifier, .lparen, .numeric_literal, .hint_number => {
                 const obj = try self.parseObject();
                 try list.append(self.intermediate_list_allocator, obj);
                 if (self.peek().tag == .comma) {
@@ -355,6 +355,20 @@ fn parseObject(self: *Parser) !Node(Object) {
             .identifier => {
                 ret.val.name = tentry.content.?;
                 _ = self.advance();
+            },
+            .hint_number => {
+                _ = self.advance();
+                const next = self.peek();
+                if (next.tag == .identifier) {
+                    ret.val.name = next.content.?;
+                    ret.val.portlist = null;
+                    ret.val.is_num_name_obj = true;
+                    _ = self.advance();
+                    break :ret_blk;
+                } else {
+                    self.err = .expected_object(next);
+                    return Error.ErrorDuringParsing;
+                }
             },
             .numeric_literal => {
                 ret.val.name = AST.number_special_ident;
@@ -611,7 +625,7 @@ pub fn parseStmt(self: *Parser) !?Node(Statement) {
             const names = try self.parseNameList();
             ret.val = .{ .free_stmt = names };
         },
-        .identifier, .numeric_literal, .lparen => {
+        .identifier, .numeric_literal, .lparen, .hint_number => {
             const lhs = try self.parseObject();
             const connection = self.peek();
             switch (connection.tag) {
@@ -621,10 +635,23 @@ pub fn parseStmt(self: *Parser) !?Node(Statement) {
                 },
                 .tilde => {
                     _ = self.advance();
+                    const next = self.peek();
+                    if (tentry.tag == .hint_number) {
+                        self.err = .unexpected_token(.identifier, &tentry);
+                        return Error.ErrorDuringParsing;
+                    }
+                    if (next.tag == .hint_number) {
+                        self.err = .unexpected_token(.identifier, &next);
+                        return Error.ErrorDuringParsing;
+                    }
                     const rhs = try self.parseObject();
                     ret.val = .{ .active_pair = .{ .lhs = lhs, .rhs = rhs } };
                 },
                 .semicolon => {
+                    if (tentry.tag == .hint_number) {
+                        self.err = .unexpected_token(.identifier, &tentry);
+                        return Error.ErrorDuringParsing;
+                    }
                     ret.val = .{ .print_stmt = .{ .val = lhs.val.name } };
                 },
                 else => {
@@ -902,6 +929,66 @@ test "rule with conditionals" {
         \\       Fib(w) ~ n1,
         \\       Fib(w') ~ n2,
         \\       Add(r, w) ~ w';
+    ;
+    const tokens = try Lexer.tokenize(alloc, program);
+
+    var parser = try Parser.init(tokens, alloc, alloc);
+    defer parser.deinit(alloc);
+
+    const stmt = parser.parseStmt();
+    if (parser.err) |err| {
+        std.debug.print("{s}\n", .{try err.messageLine(&parser)});
+    }
+
+    switch ((try stmt).?.val) {
+        .rule => |rule| {
+            try std.testing.expectEqualSentinel(u8, 0, "(== n #number(0))", try toS_Expression(alloc, rule.rule_exprs[0].expr.?.val));
+            try std.testing.expectEqualStrings("r", rule.rule_exprs[1].pairs[0].val.lhs.val.name);
+        },
+        else => unreachable,
+    }
+}
+
+test "Correct using hint_number in rule on the right" {
+    var dalloc = std.heap.DebugAllocator(.{}).init;
+    defer dalloc.deinitWithoutLeakChecks();
+    var arena = std.heap.ArenaAllocator.init(dalloc.allocator());
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const program =
+        \\ Agent(r) >< $n
+        \\    | n == 0 => r ~ 0
+        \\    | otherwise => r ~ n;
+    ;
+    const tokens = try Lexer.tokenize(alloc, program);
+
+    var parser = try Parser.init(tokens, alloc, alloc);
+    defer parser.deinit(alloc);
+
+    const stmt = parser.parseStmt();
+    if (parser.err) |err| {
+        std.debug.print("{s}\n", .{try err.messageLine(&parser)});
+    }
+
+    switch ((try stmt).?.val) {
+        .rule => |rule| {
+            try std.testing.expectEqualSentinel(u8, 0, "(== n #number(0))", try toS_Expression(alloc, rule.rule_exprs[0].expr.?.val));
+            try std.testing.expectEqualStrings("r", rule.rule_exprs[1].pairs[0].val.lhs.val.name);
+        },
+        else => unreachable,
+    }
+}
+
+test "Correct using hint_number in rule on the left" {
+    var dalloc = std.heap.DebugAllocator(.{}).init;
+    defer dalloc.deinitWithoutLeakChecks();
+    var arena = std.heap.ArenaAllocator.init(dalloc.allocator());
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const program =
+        \\ $n >< Agent(r)
+        \\    | n == 0 => r ~ 0
+        \\    | otherwise => r ~ n;
     ;
     const tokens = try Lexer.tokenize(alloc, program);
 

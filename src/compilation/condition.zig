@@ -33,6 +33,8 @@ pub const Port = struct {
     // Null means the owner is a name in case of a wildcard rule
     idx: ?Idx,
 
+    is_num_name_port: bool = false,
+
     pub const Idx = usize;
 
     pub const Owner = enum {
@@ -234,8 +236,11 @@ pub fn tryAssertNumber(ctx: *Context, expr_node: *const AST.Node(AST.Expression)
                 return .{ .result = reg_id };
             } else {
                 const port_reg = try getPortReg(ctx, atom);
+                const port = ctx.port_info.get(atom.val.name);
 
-                try ctx.putInstruction(.assert_id(port_reg.result, number_id));
+                if (!port.?.is_num_name_port) {
+                    try ctx.putInstruction(.assert_id(port_reg.result, number_id));
+                }
                 const res_id = ctx.scope.getFree();
                 try ctx.putInstruction(.get_special(port_reg.result, res_id));
 

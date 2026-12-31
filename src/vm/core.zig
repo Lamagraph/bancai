@@ -215,6 +215,10 @@ pub fn execInstructions(
                     }
                 }
             },
+            .assert_num => {
+                const val = c.registers[instruction.operand1];
+                std.debug.assert((val == .agent) and (val.agent.isNum()));
+            },
         }
     }
 }
